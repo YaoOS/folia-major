@@ -103,11 +103,21 @@ async function pruneLibrespotBinaries(context) {
 
 exports.default = async (context) => {
   await verifyBundledLocales(context);
-  await verifyBundledMnn(context);
+  // FOLIA_SKIP_MNN_BUILD=1 的机器上本来就没有这份运行库（见 beforePack.cjs），不校验。
+  if (process.env.FOLIA_SKIP_MNN_BUILD === "1") {
+    console.warn("[afterPack] FOLIA_SKIP_MNN_BUILD=1: 跳过 MNN 运行库校验");
+  } else {
+    await verifyBundledMnn(context);
+  }
   await pruneLibrespotBinaries(context);
   if (context.electronPlatformName === 'win32') {
-    const { verifyWindowsCompanion } = require('../electron/appleMusic/windows/prepareBundle.cjs');
-    await verifyWindowsCompanion(context.packager.getResourcesDir(context.appOutDir));
+    // FOLIA_SKIP_WINDOWS_COMPANION=1 的机器上本来就没有这个宿主（见 beforePack.cjs），不校验。
+    if (process.env.FOLIA_SKIP_WINDOWS_COMPANION === "1") {
+      console.warn("[afterPack] FOLIA_SKIP_WINDOWS_COMPANION=1: 跳过 Apple Music WebView2 宿主校验");
+    } else {
+      const { verifyWindowsCompanion } = require('../electron/appleMusic/windows/prepareBundle.cjs');
+      await verifyWindowsCompanion(context.packager.getResourcesDir(context.appOutDir));
+    }
   }
   if (context.electronPlatformName === 'darwin') {
     const { verifyMacCompanion } = require('../electron/appleMusic/macos/prepareBundle.cjs');
