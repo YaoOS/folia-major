@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { selectDisplaySong, selectIsShowingTail, usePlaybackStore } from '../../../../stores/usePlaybackStore';
 import { lyricCurrentTime } from '../../../../stores/motionSignals';
-import { lyricOffsetSongKey, readLyricOffset } from '../../../../utils/lyrics/lyricOffsetMemory';
+import { lyricOffsetSongKey, readLyricOffset, readLyricOffsetForSong } from '../../../../utils/lyrics/lyricOffsetMemory';
 
 // src/components/app/playback/bridges/useLyricReadHead.ts
 // The lyric read-head across a song change: restores the displayed song's remembered offset, resets the
@@ -15,7 +15,9 @@ import { lyricOffsetSongKey, readLyricOffset } from '../../../../utils/lyrics/ly
 export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
     // 记忆按「来源 + 平台 + 媒体 id」索引：只认 id 会让不同平台号码相同的歌串在一起。
     const displaySongKey = usePlaybackStore(state => lyricOffsetSongKey(selectDisplaySong(state)));
+    const displaySong = usePlaybackStore(selectDisplaySong);
     const liveSongKey = usePlaybackStore(state => lyricOffsetSongKey(state.currentSong));
+    const liveSong = usePlaybackStore(state => state.currentSong);
     const isShowingTail = usePlaybackStore(selectIsShowingTail);
     const lyricTimelineOffsetMs = usePlaybackStore(state => state.lyricTimelineOffsetMs);
     const setLyricTimelineOffsetMs = usePlaybackStore(state => state.setLyricTimelineOffsetMs);
@@ -25,7 +27,7 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
     // displayed song (the effect that restores the displayed song's offset). Recomputed when an offset
     // is edited, since the memory it reads has no subscription.
     const incomingLyricTimelineOffsetMs = useMemo(
-        () => readLyricOffset(liveSongKey) + globalLyricTimelineOffsetMs,
+        () => (liveSong ? readLyricOffsetForSong(liveSong) : readLyricOffset(liveSongKey)) + globalLyricTimelineOffsetMs,
         // eslint-disable-next-line react-hooks/exhaustive-deps -- lyricTimelineOffsetMs: re-read after an edit
         [liveSongKey, globalLyricTimelineOffsetMs, lyricTimelineOffsetMs],
     );
@@ -53,7 +55,7 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
     // the bridge did not carry over, and that song starts from the top like any other.
     const wasShowingTailRef = useRef(isShowingTail);
     useEffect(() => {
-        const nextOffsetMs = readLyricOffset(displaySongKey);
+        const nextOffsetMs = readLyricOffsetForSong(displaySong);
         setLyricTimelineOffsetMs(nextOffsetMs);
         const handedOver = wasShowingTailRef.current
             && !isShowingTail

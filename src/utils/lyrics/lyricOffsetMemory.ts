@@ -116,3 +116,35 @@ export const lyricOffsetSongKey = (song: SongResult | null | undefined): string 
 
 /** 记忆里这首歌还留着的偏移（读不到就是 0），给界面显示「已记住」用。 */
 export const hasLyricOffsetMemory = (songKey: SongKey): boolean => readLyricOffset(songKey) !== 0;
+
+/**
+ * 旧版本按 `String(song.id)` 存过一批（不同平台会同号）。换成身份键之后这些条目还在，
+ * 读的时候回落一次，读到就顺手搬到新键下，老键删掉。
+ */
+const legacySongKey = (song: SongResult): string => String(song.id);
+
+/** 这首歌记住的偏移：先按身份键，再回落旧键（并顺手迁移）。 */
+export const readLyricOffsetForSong = (song: SongResult | null | undefined): number => {
+    if (!song) return 0;
+    const key = lyricOffsetSongKey(song);
+    if (!key) return 0;
+    const current = readLyricOffset(key);
+    if (current !== 0) return current;
+    const legacyKey = legacySongKey(song);
+    if (legacyKey === key) return 0;
+    const legacy = readLyricOffset(legacyKey);
+    if (legacy !== 0) {
+        writeLyricOffset(key, legacy);
+        writeLyricOffset(legacyKey, 0);
+    }
+    return legacy;
+};
+
+/** 记住这首歌的偏移，同时清掉旧键下同一首的那一条。 */
+export const writeLyricOffsetForSong = (song: SongResult | null | undefined, offsetMs: number): void => {
+    if (!song) return;
+    const key = lyricOffsetSongKey(song);
+    writeLyricOffset(key, offsetMs);
+    const legacyKey = legacySongKey(song);
+    if (legacyKey !== key) writeLyricOffset(legacyKey, 0);
+};

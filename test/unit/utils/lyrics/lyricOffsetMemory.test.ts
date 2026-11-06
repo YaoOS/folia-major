@@ -104,6 +104,24 @@ describe('lyric offset memory', () => {
         expect(lyricOffsetSongKey(null)).toBeNull();
     });
 
+
+    it('migrates an entry stored under the old raw-id key', async () => {
+        const { lyricOffsetSongKey, readLyricOffsetForSong, writeLyricOffsetForSong } = memory;
+        const song = { id: '209397', name: 'x', artists: [], album: { id: 'a', name: 'a' }, durationMs: 1, providerId: 'netease' } as any;
+        const newKey = lyricOffsetSongKey(song);
+
+        // 旧版本按裸 id 存过一条。
+        memory.writeLyricOffset('209397', -250);
+
+        expect(readLyricOffsetForSong(song)).toBe(-250);
+        // 读到就搬到新键，老键删掉。
+        expect(memory.readLyricOffset('209397')).toBe(0);
+        expect(memory.readLyricOffset(newKey!)).toBe(-250);
+
+        writeLyricOffsetForSong(song, 125);
+        expect(memory.readLyricOffset(newKey!)).toBe(125);
+    });
+
     it('keeps the newest writes and drops the oldest once it overflows', () => {
         for (let index = 0; index < 1000; index += 1) {
             memory.writeLyricOffset(`song-${index}`, 125);
