@@ -28,6 +28,7 @@ import { setIsPanelOpen } from '../stores/useAppViewStore';
 import { currentTime } from '../stores/motionSignals';
 import { readDesktopVideoExportPreset } from '../utils/videoExportPresetSelection';
 import { createEscapeTapCounter } from '../utils/escapeTapCounter';
+import { isHifiRoute } from '../services/hifi/hifiPlayback';
 
 // src/hooks/useElectronVideoExportController.ts
 // Records the real player window so audio.currentTime remains the single animation clock.
@@ -73,6 +74,18 @@ export const useElectronVideoExportController = ({
 
     const startExport = useCallback(async (preset: VideoExportPreset, startMode: 'from-start' | 'current') => {
         if (!isElectronWindow || runningRef.current) {
+            return;
+        }
+
+        // The recording takes its sound from the deck's captureStream(); on the HiFi route mpv
+        // sounds the song outside the page, so there is nothing to record.
+        if (isHifiRoute()) {
+            setExportState({
+                ...idleVideoExportState(),
+                status: 'error',
+                presetId: preset.id,
+                error: t('hifi.videoExportUnavailable'),
+            });
             return;
         }
 

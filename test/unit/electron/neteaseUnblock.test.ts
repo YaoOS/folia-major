@@ -14,7 +14,7 @@ const {
     parseRequestedIds,
     parseSourceOrder,
     toMatchMetadata,
-} = require('../../../electron/neteaseUnblock.cjs') as {
+} = require('../../../electron/netease/neteaseUnblock.cjs') as {
     isPlayerUrlUri: (uri: string) => boolean;
     hasLoggedInSession: (cookie: unknown) => boolean;
     parseSourceOrder: (value: unknown) => string[] | null;

@@ -1,25 +1,38 @@
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // test/unit/electron/neteaseBackend.test.ts
 // 网易后端的错误边界：上游包加载前的准备失败（#690：临时目录不可用）不能带崩主进程，要变成 load 步骤的失败与 error 状态。
+// 用真的工作线程跑：加载在线程里进行，失败要经线程的回话变成主进程这边的状态和诊断。
 
-const { createNeteaseBackend } = require('../../../electron/neteaseBackend.cjs') as {
+const { createNeteaseBackend } = require('../../../electron/netease/neteaseBackend.cjs') as {
     createNeteaseBackend: (options: Record<string, unknown>) => {
-        start: () => Promise<any>;
+        start: (reason?: string) => Promise<any>;
         getStatus: () => any;
         getPort: () => number | null;
-        getAudioUnblockStatus: () => any;
-        setAudioUnblockEnabled: (enabled: boolean) => any;
-        getDiagnostics: () => any;
+        preload: () => void;
+        getAudioUnblockStatus: () => Promise<any>;
+        setAudioUnblockEnabled: (enabled: boolean) => Promise<any>;
+        getDiagnostics: () => Promise<any>;
     };
+};
+
+const WORKER_PATH = path.resolve(__dirname, '../../../electron/netease/neteaseApiWorker.cjs');
+const workers: Worker[] = [];
+const createWorker = () => {
+    const worker = new Worker(WORKER_PATH, { env: SHARE_ENV });
+    workers.push(worker);
+    return worker;
 };
 
 const TEMP_KEYS = ['TMPDIR', 'TEMP', 'TMP'] as const;
 const savedTemp = Object.fromEntries(TEMP_KEYS.map(key => [key, process.env[key]]));
 
-afterEach(() => {
+afterEach(async () => {
+    await Promise.all(workers.splice(0).map(worker => worker.terminate()));
     for (const key of TEMP_KEYS) {
         if (savedTemp[key] === undefined) delete process.env[key];
         else process.env[key] = savedTemp[key];
@@ -36,20 +49,19 @@ const pointTempAtMissingDirectory = () => {
 describe('NetEase backend load boundary', () => {
     it('turns a failed upstream preparation into an error status instead of throwing', async () => {
         const missing = pointTempAtMissingDirectory();
-        const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        const logger = { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
         const broadcast = vi.fn();
 
-        const backend = createNeteaseBackend({ broadcast, logger, now: () => 1000 });
-        expect(logger.error).toHaveBeenCalledWith('[Netease API] failed to load upstream package', expect.any(Error));
-
+        const backend = createNeteaseBackend({ broadcast, logger, now: () => 1000, createWorker });
         const status = await backend.start();
+        expect(logger.error).toHaveBeenCalledWith('[Netease API] failed to load upstream package', expect.any(Error));
         expect(status).toMatchObject({ status: 'error', port: null });
         expect(status.error).toMatch(/^load: ENOENT/);
         expect(status.error).toContain(missing);
         expect(backend.getPort()).toBeNull();
         expect(broadcast).toHaveBeenLastCalledWith('netease-api-status-changed', status);
 
-        const diagnostics = backend.getDiagnostics();
+        const diagnostics = await backend.getDiagnostics();
         expect(diagnostics.login).toBeNull();
         expect(diagnostics.identity).toBeNull();
         expect(diagnostics.startup).toEqual([expect.objectContaining({
@@ -60,30 +72,110 @@ describe('NetEase backend load boundary', () => {
         // 重启不重试加载，如实再报一次同样的失败。
         const again = await backend.start();
         expect(again.error).toBe(status.error);
-        expect(backend.getDiagnostics().startup).toHaveLength(2);
+        expect((await backend.getDiagnostics()).startup).toHaveLength(2);
+    });
+});
+
+// 主进程这一侧的规则，线程用替身：只看它发了什么、回它什么。
+class FakeWorker extends EventEmitter {
+    posted: any[] = [];
+
+    postMessage(message: any) {
+        this.posted.push(message);
+    }
+}
+
+describe('NetEase backend on the main thread', () => {
+    const setup = () => {
+        let clock = 1000;
+        const fakes: FakeWorker[] = [];
+        const broadcast = vi.fn();
+        const logger = { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        const backend = createNeteaseBackend({
+            broadcast,
+            logger,
+            now: () => clock,
+            createWorker: () => {
+                const worker = new FakeWorker();
+                fakes.push(worker);
+                return worker;
+            },
+        });
+        /** 线程开出来时先发一条内置音源设置的同步，断言只看真正的请求。 */
+    const requests = (worker: FakeWorker) => worker.posted.filter(message => message.type !== 'audio-unblock-config');
+    const answer = (value: Record<string, unknown>) => {
+            const worker = fakes[fakes.length - 1];
+            const message = worker.posted[worker.posted.length - 1];
+            worker.emit('message', { type: 'result', id: message.id, ...value });
+        };
+        return { backend, fakes, answer, requests, advance: (ms: number) => { clock += ms; } };
+    };
+
+    it('runs on the port the worker listened on, and goes down when the worker ends', async () => {
+        const { backend, fakes, answer, requests } = setup();
+        const started = backend.start();
+        expect(requests(fakes[0])[0]).toMatchObject({ type: 'start', host: '127.0.0.1' });
+        answer({ ok: true, value: { port: 4321 } });
+        await expect(started).resolves.toMatchObject({ status: 'running', port: 4321 });
+        expect(backend.getPort()).toBe(4321);
+
+        fakes[0].emit('exit', 1);
+        expect(backend.getStatus()).toMatchObject({ status: 'error', port: null, offline: false });
+        expect(backend.getPort()).toBeNull();
     });
 
-    // 内置音源（UnblockNeteaseMusic）是注入进来的：开关与状态由它自己持有，后端只转达。
-    // 注入缺失时两处都要回 null，界面据此不显示这个设置项。
-    it('delegates the built-in audio source switch and reports it in diagnostics', async () => {
-        // 与上一条一样先把上游加载挡在门外：这条只测转发，不测能不能加载上游包（真加载会拖慢整个文件）。
-        pointTempAtMissingDirectory();
-        const logger = { warn: vi.fn(), error: vi.fn() };
-        const audioUnblock = {
-            buildStatus: vi.fn(() => ({ enabled: true, replacements: 3 })),
-            describe: vi.fn(() => ({ enabled: true, matcher: 'loaded' })),
-            setEnabled: vi.fn((enabled: boolean) => ({ enabled, replacements: 0 })),
-        };
-        const backend = createNeteaseBackend({ broadcast: vi.fn(), logger, audioUnblock });
+    it("starts again for a request that needs it only after an offline failure and the gap", async () => {
+        const { backend, fakes, answer, requests, advance } = setup();
+        const started = backend.start();
+        answer({ ok: false, error: new Error('xeapi-key: getaddrinfo ENOTFOUND interface3.music.163.com'), offline: true });
+        await expect(started).resolves.toMatchObject({ status: 'error', offline: true, error: expect.stringMatching(/^xeapi-key: /) });
 
-        expect(backend.getAudioUnblockStatus()).toEqual({ enabled: true, replacements: 3 });
-        expect(backend.setAudioUnblockEnabled(false)).toEqual({ enabled: false, replacements: 0 });
-        expect(audioUnblock.setEnabled).toHaveBeenCalledWith(false);
-        expect(backend.getDiagnostics().audioUnblock).toEqual({ enabled: true, matcher: 'loaded' });
+        await backend.start('needed');
+        expect(requests(fakes[0])).toHaveLength(1);
 
-        const withoutUnblock = createNeteaseBackend({ broadcast: vi.fn(), logger });
-        expect(withoutUnblock.getAudioUnblockStatus()).toBeNull();
-        expect(withoutUnblock.setAudioUnblockEnabled(true)).toBeNull();
-        expect(withoutUnblock.getDiagnostics().audioUnblock).toBeNull();
+        advance(10_000);
+        void backend.start('needed');
+        expect(requests(fakes[0])).toHaveLength(2);
+    });
+
+    // 内置音源（UnblockNeteaseMusic）跑在工作线程里（请求管线在那里），主进程这份只是转达：
+    // 开关存在设置里，线程序列化一份镜像；换出来的地址逐条回来登记进 CORS 白名单。
+    it('mirrors the built-in audio source switch into the worker and reports its status', async () => {
+        const stored: boolean[] = [];
+        const urls: string[] = [];
+        const fakes: FakeWorker[] = [];
+        const backend = createNeteaseBackend({
+            broadcast: vi.fn(),
+            logger: { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+            now: () => 1000,
+            createWorker: () => {
+                const worker = new FakeWorker();
+                fakes.push(worker);
+                return worker;
+            },
+            readAudioUnblockEnabled: () => true,
+            writeAudioUnblockEnabled: (enabled: boolean) => stored.push(enabled),
+            onAudioUnblockAudioUrl: (url: string) => urls.push(url),
+        });
+
+        // 线程还没开：状态用设置里的值拼一个，切换照旧写进设置。
+        await expect(backend.getAudioUnblockStatus()).resolves.toMatchObject({ enabled: true, unavailable: true });
+        await expect(backend.setAudioUnblockEnabled(false)).resolves.toMatchObject({ enabled: false, unavailable: true });
+        expect(stored).toEqual([false]);
+
+        // 开线程时先同步一次设置（线程不等回话就接着加载包）。
+        backend.preload();
+        expect(fakes[0].posted[0]).toMatchObject({ type: 'audio-unblock-config', enabled: true });
+
+        const switching = backend.setAudioUnblockEnabled(true);
+        const request = fakes[0].posted[fakes[0].posted.length - 1];
+        expect(request).toMatchObject({ type: 'audio-unblock-set-enabled', enabled: true });
+        fakes[0].emit('message', { type: 'result', id: request.id, ok: true, value: { enabled: true, replacements: 2 } });
+        await expect(switching).resolves.toEqual({ enabled: true, replacements: 2 });
+        expect(stored).toEqual([false, true]);
+
+        // 线程换出来的地址要登记（第三方 CDN 不带 CORS 头）。
+        fakes[0].emit('message', { type: 'netease-unblock-audio-url', url: 'http://bd-er.kuwo.cn/a.mp3' });
+        expect(urls).toEqual(['http://bd-er.kuwo.cn/a.mp3']);
     });
 });
