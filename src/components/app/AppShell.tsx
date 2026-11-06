@@ -40,6 +40,8 @@ type AppShellProps = {
     children: React.ReactNode;
 };
 
+/** 窗口按钮与录制按钮的宽度（w-11 = 44px），锁与切歌组按它算偏移。 */
+const TITLEBAR_BUTTON_WIDTH = 44;
 const TITLEBAR_REVEAL_HEIGHT = 56;
 const titlebarRevealArea = (bounds: FoliumLayoutRect): FoliumLayoutRect => ({
     left: bounds.left, top: bounds.top, width: bounds.width, height: TITLEBAR_REVEAL_HEIGHT,
@@ -84,6 +86,15 @@ const AppShell: React.FC<AppShellProps> = ({
     const [isWindowMaximized, setIsWindowMaximized] = useState(false);
     const [isWindowFullscreen, setIsWindowFullscreen] = useState(false);
     const hasFullscreenTitlebarButton = isElectronWindow && !hideFullscreenButton;
+    // 标题栏右侧的窗口按钮是固定宽度的 flex：remote、两颗录制、全屏、最小化、最大化、关闭各 44px。
+    // 点击穿透的锁和切歌组原先按「5 颗按钮」写死 right-[180px] / right-[224px]，多出录制按钮后就会
+    // 压在第一颗录制按钮上，所以这里按实际渲染的按钮数算，而不是再写一组魔数。
+    const titlebarRecordButtons = (onRecordVideo ? 1 : 0) + (onPreciseRecordVideo ? 1 : 0);
+    // remote、最小化、最大化/还原、关闭共 4 颗，加上全屏（隐藏时不计）和两颗录制。
+    const titlebarControlsWidth = TITLEBAR_BUTTON_WIDTH * (4 + (hasFullscreenTitlebarButton ? 1 : 0) + titlebarRecordButtons);
+    // 锁贴在窗口按钮左边 4px；切歌组再往左让开锁的 28px 加 6px 间隙。
+    const clickThroughToggleRight = titlebarControlsWidth + 4;
+    const clickThroughTransportRight = clickThroughToggleRight + 34;
     const playerHeaderBlur = usePlayerChromeSettingsStore(state => state.playerHeaderBlur);
 
     useEffect(() => {
@@ -205,10 +216,8 @@ const AppShell: React.FC<AppShellProps> = ({
                     <div className="relative h-full">
                         <TitlebarDragZone active={usesCustomWindowChrome} />
                         <div
-                            className={`pointer-events-auto absolute ${window.electron?.platform === 'darwin' ? 'top-1' : 'top-0'} z-20 h-full flex items-center ${
-                                hasFullscreenTitlebarButton ? 'right-[224px]' : 'right-[180px]'
-                            }`}
-                            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                            className={`pointer-events-auto absolute ${window.electron?.platform === 'darwin' ? 'top-1' : 'top-0'} z-20 h-full flex items-center`}
+                            style={{ right: clickThroughToggleRight, WebkitAppRegion: 'no-drag' } as React.CSSProperties}
                         >
                             <button
                                 type="button"
@@ -233,14 +242,15 @@ const AppShell: React.FC<AppShellProps> = ({
                             </button>
                         </div>
                         {/* 点击穿透时窗口按钮都藏了，切歌按钮放在锁的左边，跟锁一起出现（#471）。
-                            右缘离锁 6px：锁在 right-[180px]/right-[224px]、宽 28px，这组宽 86px。
+                            右缘离锁 6px：锁的右偏移由上面按按钮数算出、宽 28px，这组宽 86px。
                             不放锁右边：那样热区要伸到离右边 84px，压住下面窗口的最小化/最大化按钮。 */}
                         <div
-                            className={`pointer-events-none absolute ${window.electron?.platform === 'darwin' ? 'top-1' : 'top-0'} z-20 h-full flex items-center ${
-                                hasFullscreenTitlebarButton ? 'right-[258px]' : 'right-[214px]'
-                            }`}
+                            className={`pointer-events-none absolute ${window.electron?.platform === 'darwin' ? 'top-1' : 'top-0'} z-20 h-full flex items-center`}
                             // 只在点击穿透时扣出不可拖的区域：平时这组按钮不出现，标题栏这一段照常能拖窗口。
-                            style={isMainWindowClickThroughEnabled ? { WebkitAppRegion: 'no-drag' } as React.CSSProperties : undefined}
+                            style={{
+                                right: clickThroughTransportRight,
+                                ...(isMainWindowClickThroughEnabled ? { WebkitAppRegion: 'no-drag' } as React.CSSProperties : {}),
+                            }}
                         >
                             <ClickThroughMediaControls
                                 visible={isMainWindowClickThroughEnabled && showMainWindowClickThroughToggle}
