@@ -2,6 +2,11 @@ import React from 'react';
 import { RotateCcw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useDebouncedFocusSync } from '../../hooks/useDebouncedFocusSync';
+import {
+    LYRIC_TIMELINE_OFFSET_STEP_MS,
+    parseLyricTimelineOffsetInput,
+    stepLyricTimelineOffset,
+} from './lyricTimelineOffset';
 
 // src/components/panelTab/LyricTimelineOffsetControl.tsx
 
@@ -11,9 +16,6 @@ type LyricTimelineOffsetControlProps = {
     isDaylight: boolean;
 };
 
-const STEP_MS = 250;
-
-
 const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
     offsetMs,
     onOffsetChange,
@@ -21,13 +23,31 @@ const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
 }) => {
     const { t } = useTranslation();
     const [localOffsetMs, setLocalOffsetMs] = useDebouncedFocusSync(offsetMs, onOffsetChange, 20);
+    // 输入框自己持有一份文本：输到一半（空、只有负号）时不能把中间态当成 0 提交。
     const [inputValue, setInputValue] = React.useState(localOffsetMs.toString());
 
+    // 外部改了值（换歌、重置、同步自别处）就跟着刷新；输入框正在编辑时以它自己的文本为准。
+    const isEditingRef = React.useRef(false);
     React.useEffect(() => {
+        if (isEditingRef.current) return;
         setInputValue(localOffsetMs.toString());
     }, [localOffsetMs]);
 
+    const commitInput = (text: string) => {
+        const parsed = parseLyricTimelineOffsetInput(text);
+        if (parsed.kind !== 'value') return;
+        setLocalOffsetMs(parsed.value);
+        // 夹过的值立刻回显，免得输入框停在越界的数字上。
+        setInputValue(parsed.value.toString());
+    };
+
+    const settleInput = () => {
+        isEditingRef.current = false;
+        setInputValue(localOffsetMs.toString());
+    };
+
     const buttonHover = isDaylight ? 'hover:bg-black/10 active:bg-black/15' : 'hover:bg-white/10 active:bg-white/15';
+    const stepLabel = `${LYRIC_TIMELINE_OFFSET_STEP_MS}ms`;
 
     return (
         <div className="flex items-center justify-between md:pr-8">
@@ -49,30 +69,41 @@ const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
             <div className="flex items-center">
                 <button
                     type="button"
-                    onClick={() => setLocalOffsetMs(localOffsetMs - STEP_MS)}
+                    onClick={() => setLocalOffsetMs(stepLyricTimelineOffset(localOffsetMs, -1))}
                     className={`p-1 rounded-md transition-colors opacity-70 hover:opacity-100 ${buttonHover}`}
-                    title="-250ms"
+                    title={`-${stepLabel}`}
                 >
                     <ChevronLeft size={14} />
                 </button>
 
-                <div className="mx-0.5 flex w-16 items-center justify-center bg-transparent">
+                <div className="mx-0.5 flex w-20 items-center justify-center bg-transparent">
                     <input
                         type="number"
-                        step={STEP_MS}
+                        inputMode="numeric"
+                        step={LYRIC_TIMELINE_OFFSET_STEP_MS}
                         value={inputValue}
+                        onFocus={() => { isEditingRef.current = true; }}
                         onChange={(event) => {
                             const val = event.target.value;
                             setInputValue(val);
-                            if (val === '' || val === '-') {
+                            commitInput(val);
+                        }}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                                commitInput(inputValue);
+                                settleInput();
+                                event.currentTarget.blur();
                                 return;
                             }
-                            const parsed = Number.parseInt(val, 10);
-                            if (Number.isFinite(parsed)) {
-                                setLocalOffsetMs(parsed);
+                            if (event.key === 'Escape') {
+                                settleInput();
+                                event.currentTarget.blur();
                             }
                         }}
-                        className="w-10 min-w-0 bg-transparent py-0.5 text-right text-xs font-mono outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        onBlur={settleInput}
+                        className="w-11 min-w-0 bg-transparent py-0.5 text-right text-xs font-mono outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        // 方向键的步进来自上面的 step；可以直接键入数字，正数让歌词更晚出现。
+                        title={t('localMusic.lyricTimelineOffsetHint')}
                         aria-label={t('localMusic.lyricTimelineOffset')}
                     />
                     <span className="text-[10px] opacity-50 ml-0.5 font-mono">ms</span>
@@ -80,9 +111,9 @@ const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
 
                 <button
                     type="button"
-                    onClick={() => setLocalOffsetMs(localOffsetMs + STEP_MS)}
+                    onClick={() => setLocalOffsetMs(stepLyricTimelineOffset(localOffsetMs, 1))}
                     className={`p-1 rounded-md transition-colors opacity-70 hover:opacity-100 ${buttonHover}`}
-                    title="+250ms"
+                    title={`+${stepLabel}`}
                 >
                     <ChevronRight size={14} />
                 </button>

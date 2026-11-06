@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type React from 'react';
 import type { StatusMessage } from '../types';
+import { useAppChromeStore } from './useAppChromeStore';
 
 // src/stores/useStatusMessageStore.ts
 // The app's single toast/status channel.
@@ -38,5 +39,12 @@ export const setStatusMessage: StatusSetter = (next) => {
     useStatusMessageStore.getState().setMessage(next);
 };
 
-/** Subscribe to the current toast. Only the component that renders it should call this. */
-export const useStatusMessage = () => useStatusMessageStore(state => state.message);
+/**
+ * Subscribe to the current toast. Only the component that renders it should call this.
+ * 录制视频时一律不显示：整窗会被录进成片，「已应用主题」这类临时提示不该出现在画面里。
+ */
+export const useStatusMessage = () => {
+    const message = useStatusMessageStore(state => state.message);
+    const isVideoExportRecording = useAppChromeStore(state => state.isVideoExportRecording);
+    return isVideoExportRecording ? null : message;
+};

@@ -1,5 +1,5 @@
 import { PlayerState } from '../../../types';
-import { Heart, ListX, Pause, Piano, Play, Repeat, Shuffle, SkipBack, SkipForward, Star, VolumeX } from 'lucide-react';
+import { Heart, ListX, Pause, Piano, Play, Repeat, Shuffle, SkipBack, SkipForward, Star, VolumeX, CircleDot } from 'lucide-react';
 import { executeModeCommand } from './executeModeCommand';
 import { queueCommand } from './queueCommand';
 import { volumeCommand } from './volumeCommand';
@@ -27,6 +27,21 @@ export const playbackCommands: CommandPaletteCommand[] = [
     createReplayGainCommand('off', 'Disable ReplayGain', 'Play audio without ReplayGain adjustment', ['replaygain off', 'audio gain off', '关闭音频增益', '关闭 replaygain', 'gbyyzy']),
     createReplayGainCommand('track', 'ReplayGain: Track mode', 'Apply per-track ReplayGain adjustment', ['replaygain track', 'track gain', 'single track gain', '单曲增益', '单曲 replaygain']),
     createReplayGainCommand('album', 'ReplayGain: Album mode', 'Apply album ReplayGain adjustment', ['replaygain album', 'album gain', '专辑增益', '专辑 replaygain']),
+    {
+        id: 'playback-record-video',
+        group: 'playback',
+        title: 'Record video',
+        description: 'Records the now playing view from the start; stops when the song ends',
+        keywords: ['record', 'capture', 'export video', '录制', '录像', '开始录制', '导出视频'],
+        icon: CircleDot,
+        execute: (_input, context) => {
+            if (!context.playback.startVideoRecording) {
+                return false;
+            }
+            context.playback.startVideoRecording();
+            return true;
+        },
+    },
     {
         id: 'playback-equalizer',
         // It opens the controls panel tab to reach the equalizer, so it needs the player surface.

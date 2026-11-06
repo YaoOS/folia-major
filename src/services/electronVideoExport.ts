@@ -156,13 +156,18 @@ export const getMainWindowVideoCaptureStream = async (preset: VideoExportPreset)
         throw new Error('Display capture is not available in this window.');
     }
 
+    // `cursor` 是屏幕/窗口采集专有的约束，TS 的 MediaTrackConstraints 没声明它，所以单独扩一个类型。
+    const videoConstraints: MediaTrackConstraints & { cursor?: 'always' | 'motion' | 'never' } = {
+        frameRate: { ideal: EXPORT_FRAME_RATE, max: EXPORT_FRAME_RATE },
+        width: { max: preset.width + CAPTURE_SIZE_HEADROOM_PX },
+        height: { max: preset.height + CAPTURE_SIZE_HEADROOM_PX },
+        // 不录鼠标指针：录制时窗口点击穿透，指针常常停在画面上，留在成片里很碍眼。
+        cursor: 'never',
+    };
+
     const stream = await navigator.mediaDevices.getDisplayMedia({
         audio: false,
-        video: {
-            frameRate: { ideal: EXPORT_FRAME_RATE, max: EXPORT_FRAME_RATE },
-            width: { max: preset.width + CAPTURE_SIZE_HEADROOM_PX },
-            height: { max: preset.height + CAPTURE_SIZE_HEADROOM_PX },
-        },
+        video: videoConstraints,
     });
 
     const videoTrack = stream.getVideoTracks()[0];

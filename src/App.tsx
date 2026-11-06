@@ -87,6 +87,8 @@ import { useSleepTimer } from './hooks/useSleepTimer';
 import { useElectronNeteaseApiStatus } from './hooks/useElectronNeteaseApiStatus';
 import { useLocalLibraryAutoScan } from './hooks/useLocalLibraryAutoScan';
 import { useElectronVideoExportController } from './hooks/useElectronVideoExportController';
+import { usePreciseVideoExport } from './hooks/usePreciseVideoExport';
+import { readDesktopVideoExportPreset } from './utils/videoExportPresetSelection';
 import { useElectronWindowPlaybackHandoff } from './hooks/useElectronWindowPlaybackHandoff';
 import { useMediaSessionBridge } from './hooks/useMediaSessionBridge';
 import { usePlayerChromeAutoHide } from './hooks/usePlayerChromeAutoHide';
@@ -1461,6 +1463,8 @@ export default function App() {
     const {
         exportState,
         handleExportCommand,
+        startRecording,
+        isRecording: isVideoRecording,
     } = useElectronVideoExportController({
         isElectronWindow,
         audioRef,
@@ -1468,6 +1472,23 @@ export default function App() {
         pausePlayback,
         resumePlayback,
     });
+
+    // 精确录制：慢速采集 + ffmpeg 合成。与实时录制互斥（两边各自有 runningRef，这里再挡一层）。
+    const {
+        startPreciseExport,
+        preciseFfmpegAvailable,
+        isPreciseRecording,
+    } = usePreciseVideoExport({
+        isElectronWindow,
+        audioRef,
+        navigateToPlayer,
+        pausePlayback,
+        resumePlayback,
+    });
+    const startPreciseRecording = useCallback(() => {
+        if (isVideoRecording) return;
+        startPreciseExport(readDesktopVideoExportPreset());
+    }, [isVideoRecording, startPreciseExport]);
 
     const {
         publishStagePlayerPlaybackUpdate,
@@ -1755,6 +1776,7 @@ export default function App() {
         next: handleNextTrack,
         prev: handlePrevTrack,
         playSong,
+        startVideoRecording: isElectronWindow ? startRecording : undefined,
         shuffleQueue,
         clearQueue,
         applyQueueBatchOperation,
@@ -2687,6 +2709,10 @@ export default function App() {
             isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
             showMainWindowClickThroughToggle={isMainWindowClickThroughEnabled ? isClickThroughToggleHotspotActive : isTitlebarRevealed}
             isDaylight={isDaylight}
+            onRecordVideo={isElectronWindow ? startRecording : undefined}
+            isVideoRecording={isVideoRecording}
+            onPreciseRecordVideo={isElectronWindow && preciseFfmpegAvailable ? startPreciseRecording : undefined}
+            isPreciseVideoRecording={isPreciseRecording}
             onToggleMainWindowClickThrough={() => {
                 const nextEnabled = !isMainWindowClickThroughEnabled;
                 if (!nextEnabled) {

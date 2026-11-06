@@ -54,6 +54,8 @@ provider 段的内容来自主进程的内嵌后端快照（`loginBackendDiagnos
   `bodianCatalog.ts` / `bodianLibrary.ts` 处理集合与用户库，`bodianNormalize.ts` 统一数据，凭据不返回 renderer。
   `bodianErrors.ts` 按固定版本 bodian-music-api@0.1.2 的 message 模板把桥返回的错误归一成 `OmniError`；升级包时要重跑 `bodianErrors.test.ts` 的契约测试。
 - `neteaseProvider.ts`：网易云 adapter，归一化到 Omni contract；`/song/url`、替代版本查询和静态可用性的原始码到 `OmniError` 的映射在 `neteasePlaybackFailure.ts`（纯函数，不依赖 `../netease` 运行时）。
+  桌面版登录后放不了的歌由主进程内置的 UnblockNeteaseMusic 换成第三方地址（见 `electron/neteaseUnblock.cjs` 与 `docs/technical.md` 的〈内置音源〉），
+  所以 `getAudioSource` 只对网易自家 CDN 做 http→https 兜底（`normalizePlaybackUrlScheme`）：第三方 CDN 的协议由 UNM 跟完重定向后决定，改掉会让地址失效。
 - `kugouProvider.ts`：酷狗 adapter；请求细节在 `kugouTransport.ts`，具体接口需结合 `docs/ku-go-api-docs.md` 和 `skills/kugou-provider-alignment`。
 - `qqProvider.ts`：QQ 音乐 adapter；请求与 opaque session 细节在 `qqTransport.ts`，归一化在 `qqNormalize.ts`，推荐（日推、猜你喜欢、推荐歌单）在 `qqRecommendations.ts`，写入（自建歌单加歌删歌、收藏歌单、收藏状态、红心、收藏专辑）在 `qqMutations.ts`，单曲详情在 `qqSongDetail.ts`。这些路由是 qq-music-api 3.2.0（猜你喜欢、推荐歌单）、3.3.0（日推、歌单写入）与 3.3.1（红心、收藏专辑）新增的：写入走 POST + JSON 正文，只送一次、不重试；只有本人的普通目录（1–199，非「我喜欢」、无系统标记）可以加歌删歌，「我喜欢」走红心。QQ 有日推但没有「不喜欢」，所以每日推荐不给「管理推荐」（`omni.canDislikeCollectionSongs`）。集合身份一律用 mid，数字 `albumid` / `singer.id` 会被上游拒收（返回 HTTP 200 但 `code` 非 0，只表现成空白页）。后端由 `VITE_QQ_API_BASE` 指向的私有 QQ API 提供，未配置时该 provider 不可用；填相对路径（`/api/qq`）时走的是本仓库内置的 serverless 入口（`worker/qq.ts` / `api-ts/qq.ts`）。扫码通道由后端 `/login/channels` 声明；打开登录时 UI 会等待能力发现并使用同一份结果决定流程，只宣告一个通道时直接进入单步流程。旧后端没有这条路由时回落到硬编码的 `qq` / `wechat` 两条，暂时性探测失败允许后续重试。
 - `providerAccountCache.ts`：按 provider 保存用户、集合、点赞 ID、hydration/freshness 快照；刷新失败保留旧快照。

@@ -193,6 +193,14 @@ export const settingsCommands: CommandPaletteCommand[] = [
     },
     createSettingsAnchorCommand('settings-discord-presence', 'Discord playback status', 'Open Discord Rich Presence settings', ['discord', 'rich presence', 'discord presence', 'playing status', '播放状态', 'discord状态', 'discordzhuangtai', 'dc'], 'discordRichPresence'),
     createSettingsAnchorCommand('settings-obs-browser-source', 'OBS browser source', 'Open OBS browser source settings', ['obs', 'browser source', 'live source', '直播源', '浏览器源'], 'obsBrowserSource'),
+    createSettingsAnchorCommand(
+        'settings-netease-unblock',
+        'NetEase audio source replacement',
+        'Open the built-in NetEase audio source settings',
+        ['netease audio source', 'unblock netease', 'grey songs', '灰色歌曲', '音源替换', '解灰'],
+        'neteaseUnblock',
+        { platform: ['electron'] },
+    ),
     createToggleCommand(
         'obs-toggle-keep-main-window-animation',
         'settings',
@@ -222,6 +230,28 @@ export const settingsCommands: CommandPaletteCommand[] = [
                         ? context.shared.t('options.lyricApiEnabledStatus', 'Lyrics API enabled at http://127.0.0.1:32109/v1/lyric')
                         : context.shared.t('options.lyricApiEnableFailed', 'Failed to start the Lyrics API')
                     : context.shared.t('options.lyricApiDisabledStatus', 'Lyrics API disabled'),
+            });
+            return true;
+        },
+    },
+    {
+        id: 'desktop-toggle-netease-unblock',
+        platform: ['electron'],
+        group: 'settings',
+        title: 'NetEase audio source replacement',
+        description: 'Toggle the built-in UnblockNeteaseMusic source used when NetEase cannot play a song',
+        keywords: ['unblock netease', 'netease audio source', 'grey songs', 'unavailable songs', '灰色歌曲', '音源替换', '解灰'],
+        execute: async (_input, context) => {
+            if (!window.electron?.getNeteaseUnblockStatus || !window.electron?.setNeteaseUnblockEnabled) {
+                return false;
+            }
+            const currentStatus = await window.electron.getNeteaseUnblockStatus();
+            const nextStatus = await window.electron.setNeteaseUnblockEnabled(!currentStatus.enabled);
+            context.shared.setStatusMsg({
+                type: 'success',
+                text: nextStatus.enabled
+                    ? context.shared.t('options.neteaseUnblockEnabledStatus', 'Built-in NetEase audio source enabled')
+                    : context.shared.t('options.neteaseUnblockDisabledStatus', 'Built-in NetEase audio source disabled'),
             });
             return true;
         },

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Maximize, Minimize, Minus, Radio, Square, X } from 'lucide-react';
+import { Copy, Maximize, Minimize, Minus, Radio, Square, X, CircleDot, Clapperboard } from 'lucide-react';
 import { usePlayerChromeSettingsStore } from '../stores/usePlayerChromeSettingsStore';
 
 export default function WindowControls({
@@ -8,11 +8,21 @@ export default function WindowControls({
     isDaylight = false,
     isMainWindowClickThroughEnabled = false,
     hideFullscreenButton,
+    onRecordVideo,
+    isVideoRecording = false,
+    onPreciseRecordVideo,
+    isPreciseVideoRecording = false,
 }: {
     revealed: boolean;
     isDaylight?: boolean;
     isMainWindowClickThroughEnabled?: boolean;
     hideFullscreenButton: boolean;
+    /** 给了才显示录制按钮；录制期间整窗点击穿透，按钮本来也点不到。 */
+    onRecordVideo?: () => void;
+    isVideoRecording?: boolean;
+    /** 精确录制（慢录+ffmpeg 合成）：完整版 ffmpeg 可用时才由 App 传入。 */
+    onPreciseRecordVideo?: () => void;
+    isPreciseVideoRecording?: boolean;
 }) {
     const { t } = useTranslation();
     const [isMaximized, setIsMaximized] = useState(false);
@@ -91,6 +101,32 @@ export default function WindowControls({
             >
                 <Radio size={15} />
             </button>
+            {onRecordVideo && (
+                <button
+                    className={remoteBtnClass}
+                    title={t(isVideoRecording ? 'ui.recordingVideo' : 'ui.recordVideo')}
+                    aria-label={t(isVideoRecording ? 'ui.recordingVideo' : 'ui.recordVideo')}
+                    aria-pressed={isVideoRecording}
+                    tabIndex={remoteControlVisible ? 0 : -1}
+                    disabled={isVideoRecording}
+                    onClick={onRecordVideo}
+                >
+                    <CircleDot size={15} className={isVideoRecording ? 'animate-pulse text-red-500' : undefined} />
+                </button>
+            )}
+            {onPreciseRecordVideo && (
+                <button
+                    className={remoteBtnClass}
+                    title={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+                    aria-label={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+                    aria-pressed={isPreciseVideoRecording}
+                    tabIndex={remoteControlVisible ? 0 : -1}
+                    disabled={isPreciseVideoRecording}
+                    onClick={onPreciseRecordVideo}
+                >
+                    <Clapperboard size={15} className={isPreciseVideoRecording ? 'animate-pulse text-amber-500' : undefined} />
+                </button>
+            )}
             {!hideFullscreenButton && (
                 <button
                     className={btnClass}

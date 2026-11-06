@@ -26,6 +26,8 @@ import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { useAppChromeStore } from '../stores/useAppChromeStore';
 import { setIsPanelOpen } from '../stores/useAppViewStore';
 import { currentTime } from '../stores/motionSignals';
+import { readDesktopVideoExportPreset } from '../utils/videoExportPresetSelection';
+import { createEscapeTapCounter } from '../utils/escapeTapCounter';
 
 // src/hooks/useElectronVideoExportController.ts
 // Records the real player window so audio.currentTime remains the single animation clock.
@@ -38,6 +40,9 @@ type UseElectronVideoExportControllerOptions = {
 };
 
 const COUNTDOWN_SECONDS = 3;
+// 录制期间整窗点击穿透、没有任何按钮，连按 3 次 Esc 是唯一的退出方式。
+const ESCAPE_TAPS_TO_EXIT = 3;
+const ESCAPE_TAP_WINDOW_MS = 900;
 
 export const useElectronVideoExportController = ({
     isElectronWindow,
@@ -51,6 +56,7 @@ export const useElectronVideoExportController = ({
     const currentSong = usePlaybackStore(state => state.currentSong);
     const duration = usePlaybackStore(state => state.duration);
     const setIsPlayerChromeHidden = useAppChromeStore(state => state.setIsPlayerChromeHidden);
+    const setIsVideoExportRecording = useAppChromeStore(state => state.setIsVideoExportRecording);
 
     const [exportState, setExportState] = useState<VideoExportState>(idleVideoExportState);
     const recorderRef = useRef<MediaRecorder | null>(null);
@@ -103,6 +109,10 @@ export const useElectronVideoExportController = ({
         let presetStreamCleanup: (() => void) | null = null;
         // Set while a partial export file is open on disk; cleared once it is finished.
         let fileSessionId: string | null = null;
+        // 录制前窗口是否已处于点击穿透；null 表示还没读（例如在读取前就抛错退出了）。
+        let clickThroughBeforeRecording: boolean | null = null;
+        // 连按 Esc 的监听；退出录制或出错时都要摘掉。
+        let escapeExitListener: ((event: KeyboardEvent) => void) | null = null;
         const wasPaused = audioElement.paused;
         const previousLoop = audioElement.loop;
         const previousTime = audioElement.currentTime;
@@ -149,7 +159,31 @@ export const useElectronVideoExportController = ({
             navigateToPlayer();
             setIsPanelOpen(false);
             setIsPlayerChromeHidden(true);
+            // 录制期间整窗不接收鼠标：按钮、面板全都不再可点，画面上也就没有多余控件。
+            // 之前已经是穿透状态的话不动它，收尾时只还原自己开的那一次。
+            clickThroughBeforeRecording = await electron.getMainWindowClickThroughEnabled().catch(() => false);
+            if (!clickThroughBeforeRecording) {
+                await electron.setMainWindowClickThroughEnabled(true).catch(() => {});
+            }
             removeCursorGuard = installVideoExportCursorGuard();
+            // 连按 3 次 Esc（默认 900ms 内）收尾：穿透状态下没有按钮可点，键盘是唯一出口。
+            // 走的是「停止并保留」路径，与 Remote 的停止按钮一致，录到的内容会正常写盘。
+            const escapeCounter = createEscapeTapCounter({
+                requiredTaps: ESCAPE_TAPS_TO_EXIT,
+                windowMs: ESCAPE_TAP_WINDOW_MS,
+            });
+            escapeExitListener = (event: KeyboardEvent) => {
+                if (event.key !== 'Escape') {
+                    escapeCounter.reset();
+                    return;
+                }
+                if (escapeCounter.tap()) {
+                    stopActiveExport(false);
+                }
+            };
+            window.addEventListener('keydown', escapeExitListener, true);
+            // 录制期间压掉临时提示（「已应用主题」这类）：整窗都会进画面。
+            setIsVideoExportRecording(true);
             pausePlayback();
             audioElement.pause();
             audioElement.loop = false;
@@ -323,13 +357,31 @@ export const useElectronVideoExportController = ({
                 currentTime.set(previousTime);
             }
             setIsPlayerChromeHidden(false);
+            setIsVideoExportRecording(false);
+            if (escapeExitListener) {
+                window.removeEventListener('keydown', escapeExitListener, true);
+                escapeExitListener = null;
+            }
             removeCursorGuard?.();
             presetStreamCleanup?.();
+            // 只还原自己打开的那一次穿透，用户原本开着就别替他关掉。
+            if (clickThroughBeforeRecording === false) {
+                void electron.setMainWindowClickThroughEnabled(false).catch(() => {});
+            }
+            clickThroughBeforeRecording = null;
             void electron.restoreVideoExportWindow();
             runningRef.current = false;
             cancelRequestedRef.current = false;
         }
-    }, [audioRef, currentSong, currentTime, duration, isElectronWindow, navigateToPlayer, pausePlayback, resumePlayback, setIsPanelOpen, setIsPlayerChromeHidden]);
+    }, [audioRef, currentSong, currentTime, duration, isElectronWindow, navigateToPlayer, pausePlayback, resumePlayback, setIsPanelOpen, setIsPlayerChromeHidden, setIsVideoExportRecording, stopActiveExport]);
+
+    /**
+     * 一键录制：用默认（或 Remote 面板存下的）尺寸，从 0 开始录到这首歌结束。
+     * 录制期间整窗点击穿透、播放器 chrome 隐藏，所以画面里不会有任何按钮。
+     */
+    const startRecording = useCallback(() => {
+        void startExport(readDesktopVideoExportPreset(), 'from-start');
+    }, [startExport]);
 
     const handleExportCommand = useCallback((command: RemoteControlCommand) => {
         if (command.type === 'start-export') {
@@ -373,5 +425,11 @@ export const useElectronVideoExportController = ({
     return {
         exportState,
         handleExportCommand,
+        startRecording,
+        // 「正在录制」包含倒计时与收尾，按钮在这几段里都应显示为进行中。
+        isRecording: exportState.status === 'preparing'
+            || exportState.status === 'countdown'
+            || exportState.status === 'recording'
+            || exportState.status === 'finalizing',
     };
 };

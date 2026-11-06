@@ -31,6 +31,7 @@ const { createExternalUrlOpener } = require('./externalUrlPolicy.cjs');
 const { createSenderGuardedHandler } = require('./ipcAccessGuard.cjs');
 const { createBodianApiBridge } = require('./bodianApiBridge.cjs');
 const { createBodianMediaPolicy } = require('./bodian/mediaCors.cjs');
+const { createIssuedMediaPolicy, createNeteaseAudioUnblock } = require('./neteaseUnblock.cjs');
 const { createQqAuthSessionRepository } = require('./qqAuthSessionRepository.cjs');
 const { DEFAULT_DISCORD_APPLICATION_ID, createDiscordPresenceController } = require('./discordPresence.cjs');
 const { createVoiceInputPauseMonitor } = require('./voiceInputPause.cjs');
@@ -203,6 +204,9 @@ const transcodeService = createTranscodeService({
 // The bridge refuses Linux's plaintext `basic_text` fallback and degrades to an in-memory session.
 const kugouApiBridge = createKugouApiBridge({ store, safeStorage });
 const bodianMediaPolicy = createBodianMediaPolicy();
+// 内置音源（UnblockNeteaseMusic）发出去的第三方 CDN 地址：同样需要 CORS 注入，否则 crossOrigin="anonymous"
+// 的播放元素根本不会加载它们（见 setupCorsBypassHandlers）。
+const neteaseUnblockMediaPolicy = createIssuedMediaPolicy();
 const bodianApiBridge = createBodianApiBridge({ store, safeStorage,
   onAudioSource: url => bodianMediaPolicy.register(url),
   requestFactory: (options, onResponse) => {
@@ -1804,6 +1808,10 @@ let videoExportWindowRestoreState = null;
 // Chromium's fragmented MP4 leaves the movie duration at the first fragment (#549); patch it
 // from the fragment timeline once recording ends.
 const videoExportFileWriter = createVideoExportFileWriter({ finalizeFile: finalizeVideoExportFile });
+// 「精确录制」：慢速采集的视频由完整版 ffmpeg 合成（应用自带的裁剪版编不了视频）。
+const preciseVideoExport = require('./preciseVideoExport.cjs');
+let preciseFfmpegStatus = { available: false, path: null };
+let preciseFfmpegProbe = null;
 let autoUpdater = null;
 // Backed by the settings store so a handoff survives a full process relaunch (wallpaper mode)
 const windowPlaybackHandoffStore = createWindowPlaybackHandoffStore({
@@ -1845,6 +1853,9 @@ const OBS_BROWSER_SOURCE_ENABLED_SETTING_KEY = 'OBS_BROWSER_SOURCE_ENABLED';
 const OBS_BROWSER_SOURCE_TOKEN_SETTING_KEY = 'OBS_BROWSER_SOURCE_TOKEN';
 const OBS_BROWSER_SOURCE_PORT_SETTING_KEY = 'OBS_BROWSER_SOURCE_PORT';
 const LYRIC_API_ENABLED_SETTING_KEY = 'LYRIC_API_ENABLED';
+// 内置音源默认打开：只有网易给不出可播地址（灰色 / 会员档位不够 / 只有试听片段）时才介入，
+// 能正常播放的歌曲链接一律不受影响。
+const NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY = 'NETEASE_AUDIO_UNBLOCK_ENABLED';
 const DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY = 'DISCORD_RICH_PRESENCE_ENABLED';
 const MINIMIZE_TO_TRAY_SETTING_KEY = 'MINIMIZE_TO_TRAY';
 const CLOSE_TO_TRAY_SETTING_KEY = 'CLOSE_TO_TRAY';
@@ -1978,6 +1989,7 @@ function getPublicSettings() {
     [TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY]: readStoredBoolean(TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY, false),
     [DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY]: readStoredBoolean(DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY, false),
     [LYRIC_API_ENABLED_SETTING_KEY]: readStoredBoolean(LYRIC_API_ENABLED_SETTING_KEY, false),
+    [NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY]: readStoredBoolean(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, true),
     [VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY]: readStoredBoolean(VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY, false),
     [PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY]: readStoredBoolean(PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY, false),
     [MOD_SYSTEM_ENABLED_SETTING_KEY]: readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, false),
@@ -2931,7 +2943,9 @@ function setupCorsBypassHandlers() {
         hostname === 'kugou.com' ||
         hostname.endsWith('.kugou.com') ||
         // Bodian audio and cover CDNs may omit CORS headers needed by Web Audio and canvas/WebGL.
-        bodianMediaPolicy.allows(details);
+        bodianMediaPolicy.allows(details) ||
+        // 内置音源返回的第三方地址（酷我 / 酷狗 / 咪咕等的 CDN）同样不带 CORS 头。
+        neteaseUnblockMediaPolicy.allows(details);
     } catch (error) {
       isTargetDomain = false;
     }
@@ -2947,6 +2961,7 @@ function setupCorsBypassHandlers() {
   });
 
   ses.webRequest.onBeforeRedirect(details => bodianMediaPolicy.followRedirect(details));
+  ses.webRequest.onBeforeRedirect(details => neteaseUnblockMediaPolicy.followRedirect(details));
 
   ses.webRequest.onErrorOccurred({ urls: ['*://*.kugou.com/*'] }, details => {
     const requestInfo = getKugouMediaRequestInfo(details);
@@ -4115,7 +4130,20 @@ function broadcastToWindows(channel, payload) {
 
 // 必须在任何代码 require 网易上游之前创建：它先准备匿名 token 文件、替换上游模块，再加载上游（见 neteaseBackend.cjs）。
 // 拉起本身（网络请求）在 app ready 之后由 start() 进行。
-const neteaseBackend = createNeteaseBackend({ broadcast: broadcastToWindows, networkRecorder });
+// 内置音源挂在这条请求管线的最内层：登录网易云之后，网易自己给不出可播地址的歌由内置的
+// UnblockNeteaseMusic/server 取第三方音源地址（见 electron/neteaseUnblock.cjs）。它是懒加载的，
+// 这里创建不会把 UNM 提前 require 进去。
+const neteaseAudioUnblock = createNeteaseAudioUnblock({
+  store,
+  enabledSettingKey: NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY,
+  onAudioUrl: url => neteaseUnblockMediaPolicy.register(url),
+  logger: console,
+});
+const neteaseBackend = createNeteaseBackend({
+  broadcast: broadcastToWindows,
+  networkRecorder,
+  audioUnblock: neteaseAudioUnblock,
+});
 
 // Runs @yakult-green-tea/qq-music-api in-process. Device identifiers remain in their existing file;
 // account credentials are owned by the API and cross this boundary only through an encrypted
@@ -6152,6 +6180,23 @@ ipcMain.handle('lyric-api-publish', (event, lyrics, offset) => {
   return lyricApi.publishLyricData(lyrics, offset);
 });
 
+// 内置音源（网易云的第三方音源替换）状态与开关。状态里不含任何凭据，只有开关、成功 / 失败计数与最近一次音源。
+ipcMain.handle('netease-unblock-get-status', (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to read the built-in audio source status.');
+  }
+  return neteaseAudioUnblock.buildStatus();
+});
+
+ipcMain.handle('netease-unblock-set-enabled', (event, enabled) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to change the built-in audio source state.');
+  }
+  const nextStatus = neteaseAudioUnblock.setEnabled(Boolean(enabled));
+  broadcastToWindows('netease-unblock-status-changed', nextStatus);
+  return nextStatus;
+});
+
 ipcMain.handle('discord-presence-get-status', (event) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to read Discord presence status.');
@@ -6522,6 +6567,92 @@ ipcMain.handle('video-export-finish-file', (event, sessionId) => {
 ipcMain.handle('video-export-abort-file', (event, sessionId) => {
   assertTrustedVideoExportWriter(event);
   return videoExportFileWriter.abort(sessionId);
+});
+
+// ---- 精确录制（慢速采集 + ffmpeg 合成）----
+// 探测结果缓存一份；显式传 refresh 时重新探测（用户刚装完 ffmpeg 不用重启应用）。
+
+const resolvePreciseFfmpegStatus = async (refresh) => {
+  if (!refresh && preciseFfmpegStatus.available) return preciseFfmpegStatus;
+  preciseFfmpegProbe ??= preciseVideoExport.resolvePreciseFfmpeg({
+    envPath: process.env.FOLIA_PRECISE_FFMPEG_PATH,
+  });
+  preciseFfmpegStatus = await preciseFfmpegProbe;
+  if (!preciseFfmpegStatus.available) {
+    // 探测失败不缓存：用户可能随时把 ffmpeg 装好。
+    preciseFfmpegProbe = null;
+  }
+  return preciseFfmpegStatus;
+};
+
+ipcMain.handle('precise-video-export-ffmpeg-status', async (event, refresh) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to probe ffmpeg.');
+  }
+  return resolvePreciseFfmpegStatus(Boolean(refresh));
+});
+
+/**
+ * 把慢速视频 + 原始音源合成为成片。
+ * payload.args 由渲染层 planner 生成（同一套纯函数有单测）；这里只负责进程与临时文件。
+ */
+ipcMain.handle('precise-video-export-compose', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to compose a precise export.');
+  }
+  const status = await resolvePreciseFfmpegStatus(false);
+  if (!status.available || !status.path) {
+    throw new Error('Full ffmpeg is not available.');
+  }
+  const videoInput = typeof payload?.videoInput === 'string' ? payload.videoInput : null;
+  const audioInput = typeof payload?.audioInput === 'string' && payload.audioInput ? payload.audioInput : null;
+  const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : null;
+  if (!videoInput || !outputPath || !Array.isArray(payload?.args)) {
+    throw new Error('precise-video-export-compose: invalid payload.');
+  }
+  await preciseVideoExport.runPreciseCompose({
+    ffmpegPath: status.path,
+    args: payload.args,
+  });
+  const stat = await fsp.stat(outputPath).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size < 1024) {
+    throw new Error('ffmpeg produced an empty file.');
+  }
+  return { size: stat.size, audioUsed: Boolean(audioInput) };
+});
+
+/** 把渲染层给的音频字节落到临时文件（原始音源：本地文件 / 在线 URL 由渲染层先取回）。 */
+ipcMain.handle('precise-video-export-write-audio-temp', async (event, name, data) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to write a temp audio file.');
+  }
+  const safeName = typeof name === 'string' && name.trim() ? name.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_') : 'audio';
+  const tempDir = path.join(app.getPath('temp'), 'folia-precise-export');
+  await fsp.mkdir(tempDir, { recursive: true });
+  const target = path.join(tempDir, `${Date.now()}-${safeName}`);
+  await fsp.writeFile(target, Buffer.from(data.buffer || data, data.byteOffset || 0, data.byteLength || data.length));
+  return { path: target };
+});
+
+// 离线逐帧渲染：用完整版 ffmpeg 把任意音源解码成 16bit 单声道 WAV（渲染层做频谱），
+// 再解码成 PNG 帧序列由渲染层按时间索引取帧。
+ipcMain.handle('precise-video-export-decode-audio-wav', async (event, audioPath) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to decode audio.');
+  }
+  const status = await resolvePreciseFfmpegStatus(false);
+  if (!status.available || !status.path) {
+    throw new Error('Full ffmpeg is not available.');
+  }
+  const tempDir = path.join(app.getPath('temp'), 'folia-precise-export');
+  await fsp.mkdir(tempDir, { recursive: true });
+  const outPath = path.join(tempDir, `decoded-${Date.now()}.wav`);
+  await preciseVideoExport.runPreciseCompose({
+    ffmpegPath: status.path,
+    args: ['-hide_banner', '-nostdin', '-y', '-i', audioPath, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', '-f', 'wav', outPath],
+  });
+  const bytes = await fsp.readFile(outPath);
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 });
 
 ipcMain.handle('debug-get-rendered-fonts', async (event, selector) => {

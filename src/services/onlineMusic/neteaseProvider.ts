@@ -42,6 +42,27 @@ const mapQuality = (quality: AudioQualityPreference): string => {
     return quality;
 };
 
+// 网易自家 CDN：上游带 https=true 时本来就返回 https，这里只是把个别 http 链接兜成 https，避免混合内容。
+const NETEASE_MEDIA_HOSTS = ['music.126.net', '163.com'];
+
+/**
+ * 播放地址的协议兜底。内置音源（electron/neteaseUnblock.cjs）给的是酷我 / 酷狗 / 咪咕等第三方地址，
+ * 那些地址已经过 UNM 跟随重定向落到真正可播的那一个，有的只走 http（例如 bd-er.kuwo.cn），
+ * 一律改写成 https 会指向不存在的端点，所以只对网易自家 CDN 升级协议。
+ */
+export const normalizePlaybackUrlScheme = (url: string): string => {
+    try {
+        const parsed = new URL(url);
+        const isNeteaseHost = NETEASE_MEDIA_HOSTS.some(
+            host => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`),
+        );
+        // 只换 scheme，其余字节原样保留（parsed.href 会重写编码与省略的路径）。
+        return isNeteaseHost && parsed.protocol === 'http:' ? url.replace(/^http:/i, 'https:') : url;
+    } catch {
+        return url.replace(/^http:/, 'https:');
+    }
+};
+
 /**
  * The `level`/`bitrate` pair the listening report carries, which is NetEase's own client vocabulary
  * and therefore stays inside this adapter. Defaults match the documented ones for `/scrobble/v1`.
@@ -342,7 +363,7 @@ export const neteaseProvider: OnlineMusicProvider = {
             if (!rawUrl) return null;
             const trackGain = toFiniteNumber(raw?.gain);
             return {
-                url: String(rawUrl).replace(/^http:/, 'https:'),
+                url: normalizePlaybackUrlScheme(String(rawUrl)),
                 fetchedAt: Date.now(),
                 quality,
                 ...(trackGain === undefined ? {} : { replayGain: { trackGain } }),

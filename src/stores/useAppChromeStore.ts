@@ -25,6 +25,8 @@ type AppChromeState = {
     isPlayerChromeHidden: boolean;
     isDevDebugOverlayVisible: boolean;
     isMemoryMonitorVisible: boolean;
+    /** 正在录视频：整窗会进画面，所以临时提示（「已应用主题」这类）都要压掉。 */
+    isVideoExportRecording: boolean;
 
     setIsTitlebarRevealed: React.Dispatch<React.SetStateAction<boolean>>;
     setShowTransparentWindowBorder: React.Dispatch<React.SetStateAction<boolean>>;
@@ -34,6 +36,7 @@ type AppChromeState = {
     setIsPlayerChromeHidden: React.Dispatch<React.SetStateAction<boolean>>;
     setIsDevDebugOverlayVisible: React.Dispatch<React.SetStateAction<boolean>>;
     setIsMemoryMonitorVisible: React.Dispatch<React.SetStateAction<boolean>>;
+    setIsVideoExportRecording: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
 /** Consumers pass the updater form (`setX(prev => !prev)`), so resolve it the way useState does. */
@@ -50,6 +53,7 @@ export const useAppChromeStore = create<AppChromeState>((set, get) => ({
     isPlayerChromeHidden: getStoredBoolean(PLAYER_CHROME_HIDDEN_STORAGE_KEY, false),
     isDevDebugOverlayVisible: false,
     isMemoryMonitorVisible: false,
+    isVideoExportRecording: false,
 
     setIsTitlebarRevealed: (next) => set({ isTitlebarRevealed: resolve(next, get().isTitlebarRevealed) }),
     setShowTransparentWindowBorder: (next) => set({ showTransparentWindowBorder: resolve(next, get().showTransparentWindowBorder) }),
@@ -64,6 +68,7 @@ export const useAppChromeStore = create<AppChromeState>((set, get) => ({
     },
     setIsDevDebugOverlayVisible: (next) => set({ isDevDebugOverlayVisible: resolve(next, get().isDevDebugOverlayVisible) }),
     setIsMemoryMonitorVisible: (next) => set({ isMemoryMonitorVisible: resolve(next, get().isMemoryMonitorVisible) }),
+    setIsVideoExportRecording: (next) => set({ isVideoExportRecording: resolve(next, get().isVideoExportRecording) }),
 }));
 
 // Module-level handles for the assembly layer; actions need no subscription.

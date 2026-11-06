@@ -28,8 +28,9 @@ const {
 //    第 1、2 段与加载上游都在 loadUpstream 里；它抛错不会带崩主进程，而是变成 start() 里 load 步骤的失败（见错误边界注释）。
 // 2. 替换上游模块：经 require.cache 换掉 util/request（请求管线）与 module/login_qr_check（修正上游吞错的 bug），
 //    必须赶在上游 main / server 首次 require 它们之前，它们拿到的才是替换后的版本。
-//    请求管线从外到内：身份轮换 → 扫码网络层重试 → 来源 IP 策略 → 登录请求记录 → 上游 request。
+//    请求管线从外到内：身份轮换 → 扫码网络层重试 → 来源 IP 策略 → 登录请求记录 → 内置音源 → 上游 request。
 //    记录在最里层，看到的是每一次真正发出去的请求（重试的每一次都单独成行）；身份轮换在最外层，只看重试之后的结局。
+//    内置音源（audioUnblock）贴着上游，只改播放地址接口的响应体，登录会话与开关不满足时原样透传。
 // 3. start()：拉起服务，步骤是 port → runtime（cnIp、deviceId）→ xeapi-key → anonymous-token → listen，
 //    每一步经启动记录留下耗时与结果；并发调用共用同一次拉起（serveNcmApi 没有关闭入口，第二次会泄漏一个监听端口）。
 // getDiagnostics() 给诊断报告：后端状态、各轮拉起的步骤、登录请求记录（含连接层细节）、扫码身份、最近的上游连接。
@@ -58,9 +59,12 @@ const readCachedXeapiKey = (keyPath) => {
  * 第 1～3 段：准备匿名 token 文件、替换上游模块、加载上游，返回拉起要用的上游入口与诊断对象。
  * 全程同步，任何一步抛错都原样抛给调用方（createNeteaseBackend 的错误边界）。
  */
-function loadUpstream({ networkRecorder, logger }) {
+function loadUpstream({ networkRecorder, logger, audioUnblock = null }) {
   // ── 1. 加载前的准备 ────────────────────────────────────────────────
-  // Provide Netease API unblock parameter as requested
+  // 上游的通用解锁（ENABLE_GENERAL_UNBLOCK）会把请求交给 unblockmusic-utils 里按目录顺序排的六个
+  // 音源模块，其中只有最后一个（unm）才是 UnblockNeteaseMusic，其余是各自的第三方聚合接口。Folia 的
+  // 内置音源只认 UNM，且要能按登录态和设置开关，所以这里保持关闭，改用下面管线里的 audioUnblock
+  // （见 electron/neteaseUnblock.cjs）。
   process.env.ENABLE_GENERAL_UNBLOCK = 'false';
   // Issue: Netease API module reads 'anonymous_token' synchronously from tmp dir upon require.
   // If not present, Electron crashes with ENOENT. Pre-create the file, then hydrate the
@@ -89,9 +93,11 @@ function loadUpstream({ networkRecorder, logger }) {
   // 先 require 再改缓存项：赋值左侧会先求值，写成一行时缓存项还不存在。
   const requestPath = require.resolve(`${NCM_PACKAGE}/util/request`);
   const upstreamRequest = require(requestPath);
+  // 内置音源在最内层：它看到的是网易真正回的那一份响应，改完之后由外层的重试 / 记录 / 身份轮换照常处理。
+  const resolvedRequest = audioUnblock ? audioUnblock.wrapRequest(upstreamRequest) : upstreamRequest;
   require.cache[requestPath].exports = loginIdentity.wrapRequest(
     withQrNetworkRetry(
-      withoutImplicitClientIp(loginDiagnostics.wrapRequest(upstreamRequest)),
+      withoutImplicitClientIp(loginDiagnostics.wrapRequest(resolvedRequest)),
       { logger },
     ),
   );
@@ -125,6 +131,7 @@ function createNeteaseBackend({
   networkRecorder = null,
   logger = console,
   now = Date.now,
+  audioUnblock = null,
 }) {
   const status = createBackendStatus({ channel: STATUS_CHANNEL, broadcast, now });
   const startup = createStartupRecorder({ name: 'Netease API', now, logger });
@@ -139,7 +146,7 @@ function createNeteaseBackend({
   let upstream = null;
   let loadError = null;
   try {
-    upstream = loadUpstream({ networkRecorder, logger });
+    upstream = loadUpstream({ networkRecorder, logger, audioUnblock });
   } catch (error) {
     loadError = error;
     logger.error('[Netease API] failed to load upstream package', error);
@@ -247,6 +254,7 @@ function createNeteaseBackend({
     startup: startup.snapshot(),
     login: upstream ? upstream.loginDiagnostics.snapshot() : null,
     identity: upstream ? upstream.loginIdentity.describe() : null,
+    audioUnblock: audioUnblock ? audioUnblock.describe() : null,
     connections: networkRecorder
       ? networkRecorder.snapshot('netease').filter(entry => entry.tag === null).slice(-RECENT_CONNECTIONS)
       : [],
@@ -258,6 +266,9 @@ function createNeteaseBackend({
     getStatus: () => status.get(),
     /** 服务真正在监听时的端口；没起来时为 null（渲染进程据此等待或显示故障，而不是去连一个假端口）。 */
     getPort: () => (status.get().status === 'running' ? status.get().port : null),
+    /** 内置音源（UnblockNeteaseMusic）的开关与状态；没有注入时为 null，渲染进程据此不显示这个设置项。 */
+    getAudioUnblockStatus: () => (audioUnblock ? audioUnblock.buildStatus() : null),
+    setAudioUnblockEnabled: (enabled) => (audioUnblock ? audioUnblock.setEnabled(enabled) : null),
     getDiagnostics,
     selfCheckHosts: SELF_CHECK_HOSTS,
   };

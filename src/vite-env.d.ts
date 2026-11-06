@@ -276,6 +276,21 @@ declare global {
 
   type ElectronVideoExportStartMode = 'from-start' | 'current';
 
+  /** 精确录制（慢速采集 + ffmpeg 合成）：完整版 ffmpeg 是否可用。 */
+  interface ElectronPreciseFfmpegStatus {
+    available: boolean;
+    path: string | null;
+  }
+
+  interface ElectronPreciseComposeResult {
+    size: number;
+    audioUsed: boolean;
+  }
+
+  interface ElectronPreciseTempFile {
+    path: string;
+  }
+
   interface ElectronVideoExportPreset {
     id: string;
     label: string;
@@ -943,6 +958,9 @@ declare global {
       setLyricApiEnabled: (enabled: boolean) => Promise<import('./types/lyricApi').LyricApiStatus>;
       publishLyricApiData: (lyrics: import('./types').LyricData | null, offset: number) => Promise<boolean>;
       onLyricApiStatusChanged: (callback: (status: import('./types/lyricApi').LyricApiStatus) => void) => () => void;
+      getNeteaseUnblockStatus: () => Promise<import('./types/neteaseUnblock').NeteaseAudioUnblockStatus>;
+      setNeteaseUnblockEnabled: (enabled: boolean) => Promise<import('./types/neteaseUnblock').NeteaseAudioUnblockStatus>;
+      onNeteaseUnblockStatusChanged: (callback: (status: import('./types/neteaseUnblock').NeteaseAudioUnblockStatus) => void) => () => void;
       getDiscordPresenceStatus: () => Promise<ElectronDiscordPresenceStatus>;
       publishDiscordPresenceSnapshot: (snapshot: ElectronDiscordPresenceSnapshot) => Promise<ElectronDiscordPresenceStatus>;
       getPlaybackSyncBridgeStatus: () => Promise<ElectronPlaybackSyncBridgeStatus>;
@@ -980,6 +998,17 @@ declare global {
       appendVideoExportChunk: (sessionId: string, data: ArrayBuffer) => Promise<number>;
       finishVideoExportFile: (sessionId: string) => Promise<{ filePath: string; bytesWritten: number; finalized: boolean }>;
       abortVideoExportFile: (sessionId: string) => Promise<boolean>;
+      // 精确录制（慢速采集 + ffmpeg 合成）：完整版 ffmpeg 探测 / 合成 / 原始音源落临时文件。
+      getPreciseFfmpegStatus: (refresh?: boolean) => Promise<ElectronPreciseFfmpegStatus>;
+      composePreciseVideoExport: (payload: {
+        videoInput: string;
+        audioInput: string | null;
+        outputPath: string;
+        args: string[];
+      }) => Promise<ElectronPreciseComposeResult>;
+      writePreciseExportAudioTemp: (name: string, data: ArrayBuffer) => Promise<ElectronPreciseTempFile>;
+      /** 离线逐帧：把音源解码成 16bit/44.1k 单声道 WAV 字节（渲染层做频谱）。 */
+      decodePreciseExportAudioWav: (audioPath: string) => Promise<Uint8Array>;
       getStageStatus: () => Promise<StageStatus>;
       setStageEnabled: (enabled: boolean) => Promise<StageStatus>;
       regenerateStageToken: () => Promise<StageStatus>;

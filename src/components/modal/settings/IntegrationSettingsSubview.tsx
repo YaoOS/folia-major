@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertCircle, Check, Loader2, RotateCcw, Server, Trash2 } from 'lucide-react';
+import { Activity, AlertCircle, Check, Loader2, Music, RotateCcw, Server, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { NowPlayingConnectionStatus, StageSource, StageStatus, Theme } from '../../../types';
@@ -18,6 +18,7 @@ import SettingsSectionHeading from './navigation/SettingsSectionHeading';
 import { setStatusMessage } from '../../../stores/useStatusMessageStore';
 import { useThemeSettingsStore } from '../../../stores/useThemeSettingsStore';
 import { useStageSettingsStore } from '../../../stores/useStageSettingsStore';
+import { useNeteaseAudioUnblock } from '../../../hooks/useNeteaseAudioUnblock';
 
 // src/components/modal/settings/IntegrationSettingsSubview.tsx
 // Integration settings for Discord, Stage, Now Playing, OBS, and Navidrome.
@@ -201,6 +202,9 @@ const IntegrationSettingsSubview: React.FC<IntegrationSettingsSubviewProps> = ({
         handleToggleObsKeepMainWindowAnimation: state.handleToggleObsKeepMainWindowAnimation,
     })));
     const isDaylight = useThemeSettingsStore(state => state.isDaylight);
+    // 内置音源（UnblockNeteaseMusic）跑在主进程的本地 API 里，所以状态与开关直接走 IPC，
+    // 不经过播放设置 store：它不属于渲染进程的任何状态。
+    const { neteaseUnblockStatus, setNeteaseUnblockEnabled } = useNeteaseAudioUnblock({ isElectronWindow: isElectron });
     const [playerCapHostDraft, setPlayerCapHostDraft] = useState(playerCapHost);
     useEffect(() => { setPlayerCapHostDraft(playerCapHost); }, [playerCapHost]);
     const playerCapConnected = playerCapConnectionStatus === 'connected';
@@ -561,6 +565,60 @@ const IntegrationSettingsSubview: React.FC<IntegrationSettingsSubviewProps> = ({
                                 {lyricApi.status.error && (
                                     <div className="text-[10px] text-red-400 break-all">{lyricApi.status.error}</div>
                                 )}
+                            </div>
+                        )}
+                    </div>
+                </SettingsAnchor>
+            )}
+
+            {isElectron && (
+                <SettingsAnchor anchorId="neteaseUnblock" label={t('options.neteaseUnblock')}>
+                    <SettingsSectionHeading icon={Music} label={t('options.neteaseUnblock')} />
+                    <div className={`p-4 rounded-xl border space-y-4 ${settingsCardClass}`}>
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="space-y-1">
+                                <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                                    {t('options.enableNeteaseUnblock')}
+                                </div>
+                                <div className="text-[10px] opacity-40 max-w-[360px]" style={{ color: 'var(--text-secondary)' }}>
+                                    {t('options.neteaseUnblockDesc')}
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => void setNeteaseUnblockEnabled(!neteaseUnblockStatus.enabled)}
+                                className={`w-12 h-6 rounded-full p-1 transition-colors shrink-0 ${!neteaseUnblockStatus.enabled ? toggleOffBackgroundClass : ''}`}
+                                style={{ backgroundColor: neteaseUnblockStatus.enabled ? theme?.secondaryColor || 'rgba(114, 119, 134, 1)' : undefined }}
+                                aria-label={t('options.enableNeteaseUnblock')}
+                            >
+                                <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${neteaseUnblockStatus.enabled ? 'translate-x-6' : 'translate-x-0'}`} />
+                            </button>
+                        </div>
+
+                        {neteaseUnblockStatus.enabled && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className={`px-2 py-1 rounded-full text-[10px] ${neteaseUnblockStatus.available ? successBgColor : errorBgColor} ${neteaseUnblockStatus.available ? successTextColor : errorTextColor}`}>
+                                    {neteaseUnblockStatus.available ? t('options.neteaseUnblockReady') : t('options.neteaseUnblockUnavailable')}
+                                </span>
+                                <span className="text-[10px] opacity-60" style={{ color: 'var(--text-secondary)' }}>
+                                    {t('options.neteaseUnblockReplacements')}: {neteaseUnblockStatus.replacements}
+                                </span>
+                                {neteaseUnblockStatus.misses > 0 && (
+                                    <span className="text-[10px] opacity-60" style={{ color: 'var(--text-secondary)' }}>
+                                        {t('options.neteaseUnblockMisses')}: {neteaseUnblockStatus.misses}
+                                    </span>
+                                )}
+                                {neteaseUnblockStatus.lastSource && (
+                                    <span className="text-[10px] opacity-60" style={{ color: 'var(--text-secondary)' }}>
+                                        {t('options.neteaseUnblockLastSource')}: {neteaseUnblockStatus.lastSource}
+                                    </span>
+                                )}
+                            </div>
+                        )}
+
+                        {neteaseUnblockStatus.enabled && neteaseUnblockStatus.lastError && (
+                            <div className="text-[10px] text-red-400 break-all">
+                                {neteaseUnblockStatus.lastError}
                             </div>
                         )}
                     </div>

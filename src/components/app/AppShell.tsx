@@ -22,6 +22,12 @@ type AppShellProps = {
     showMainWindowClickThroughToggle: boolean;
     onToggleMainWindowClickThrough: () => void;
     isDaylight: boolean;
+    /** 一键录制（Electron 桌面）：从 0 开始录到歌曲结束，期间整窗点击穿透。 */
+    onRecordVideo?: () => void;
+    isVideoRecording?: boolean;
+    /** 精确录制：慢速采集 + ffmpeg 合成（需要完整版 ffmpeg，主进程探测）。 */
+    onPreciseRecordVideo?: () => void;
+    isPreciseVideoRecording?: boolean;
     audioElement: React.ReactNode;
     children: React.ReactNode;
 };
@@ -45,6 +51,10 @@ const AppShell: React.FC<AppShellProps> = ({
     showMainWindowClickThroughToggle,
     onToggleMainWindowClickThrough,
     isDaylight,
+    onRecordVideo,
+    isVideoRecording,
+    onPreciseRecordVideo,
+    isPreciseVideoRecording,
     audioElement,
     children,
 }) => {
@@ -156,6 +166,10 @@ const AppShell: React.FC<AppShellProps> = ({
                                 isDaylight={isDaylight}
                                 isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
                                 hideFullscreenButton={hideFullscreenButton}
+                                onRecordVideo={onRecordVideo}
+                                isVideoRecording={isVideoRecording}
+                                onPreciseRecordVideo={onPreciseRecordVideo}
+                                isPreciseVideoRecording={isPreciseVideoRecording}
                             />
                         </div>
                     </div>

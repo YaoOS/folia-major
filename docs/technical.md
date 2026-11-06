@@ -81,6 +81,33 @@ windowrule {
 
 QQ 音乐是可选音源，由 npm 包 `@yakult-green-tea/qq-music-api` 提供，有两种部署形态。一是常驻 Node 进程（Docker 容器、裸 Node，或 Electron 主进程内嵌），功能最完整，支持微信扫码和 QQ 扫码两种登录方式。二是 serverless：从 3.0.0 起该包提供 `./serverless` 导出，本仓库已内置 Cloudflare Workers 与 Vercel 两个平台的入口，把 `VITE_QQ_API_BASE` 填成 `/api/qq` 并配好 `QQ_SESSION_SECRET` 即可，不需要单独部署 API 实例。serverless 形态默认只支持微信扫码登录，且 `/getMusicPlay` 必须先登录；Cloudflare 使用 3.1.0 或更高版本时，可选地绑定 Durable Object（`QQ_QR_CHANNEL` → `QqQrChannel`），增加 QQ 扫码登录方式。完整部署步骤与排错方法见 [QQ 音乐部署指南](qq-music-deployment.md)；Docker 镜像、卷和常驻服务细节见 [`deploy/docker/qq-api/README.md`](../deploy/docker/qq-api/README.md)。Electron 版在主进程内直接启动该包，不需要单独部署。Folia 锁定 3.3.1：电台页的每日推荐、私人 FM（猜你喜欢）与推荐歌单，往自建歌单加歌删歌和收藏歌单，是 3.3.0 新增的接口；红心与收藏专辑是 3.3.1 新增的。不喜欢与历史日推后端还没有，QQ 不提供这两项。
 
+### 内置音源（网易云的第三方音源替换）
+
+桌面版登录网易云之后，网易自己给不出播放地址的歌曲（灰色、会员档位不够、只有试听片段）由内置的
+[UnblockNeteaseMusic/server](https://github.com/UnblockNeteaseMusic/server) 从第三方音源取址，不需要另外部署服务。
+
+接入点在主进程的请求管线最内层（`electron/neteaseUnblock.cjs` 包在上游 `util/request` 外面），只有三个条件同时成立才会替换：
+请求是播放地址接口（`/api/song/enhance/player/url` 与 `/v1`）、开关打开、且这次请求带的是登录会话（cookie 里有 `MUSIC_U`，
+匿名会话不算）。能正常播放的歌曲链接一律不改。取址失败、超时或依赖没装上都退化回网易的原始响应，
+所以它只会把「放不了」变成「能放」，不会把一次请求变成失败。
+
+- 开关：「连接与集成 → 网易云音源替换」，默认打开；命令面板的「网易云音源替换」可以直接切换。
+- 音源顺序：默认用 UNM 自己的优先级（`kugou → bodian → migu → ytdlp`，多源并行取最快的一个），需要时用 `FOLIA_UNM_SOURCES`（逗号分隔，例如 `kugou,kuwo,qq`）覆盖。
+- 无损：默认取 320k mp3，`FOLIA_UNM_ENABLE_FLAC=true` 时优先音源提供的无损档位。
+- 取址耗时（实测）：首次约 0.7 s（UNM 查歌名歌手 + 音源检索 + HEAD 校验各一跳）；同一首歌的结果缓存 10 分钟，
+  音质降级重试、重播、预取都直接命中（0 ms），并发请求共用同一次匹配。歌曲元数据从管线里其它响应（歌单 / 详情）顺手收下，
+  传给 UNM 后省掉它自己去请求 `music.163.com` 的那一跳。
+- 网易刚回「这首歌给不出地址」之后的 90 秒里，同一首歌再问一次就直接用缓存结果回答，连上游那一跳都不发
+  （灰歌在音质降级重试和重播时会连问好几次，这是最省的一段）。
+- 权限驱动的预取：歌单 / 详情响应里 `pl` 为 0（这个账号播不了）且未下架的歌会在后台把源取好，
+  串行执行、每 5 分钟最多 24 首，轮到播放时只剩上游一跳（实测 0.41 s → 对比首次 1.15 s）。
+- UNM 会把每个失败音源的堆栈写 stdout（「这个源没有这首歌」是常态），默认 `LOG_LEVEL=fatal` 压掉；
+  排查时设 `LOG_LEVEL=debug` 打开。
+- 第三方 CDN 地址不带 CORS 头，主进程会把发出去的地址登记进白名单并补上 `Access-Control-Allow-Origin`
+  （`electron/main.cjs` 的 `setupCorsBypassHandlers`），否则播放元素（`crossOrigin="anonymous"`）根本不会加载它们。
+- 网页版 / Docker 部署走的是上游 API 自己的 `ENABLE_GENERAL_UNBLOCK`（`deploy/docker/images/netease-api.Dockerfile` 默认关闭），
+  与桌面版的内置音源互不影响。
+
 ### AI 能力
 
 Folia 当前支持以下两类 AI 提供方式：
