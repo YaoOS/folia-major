@@ -5,9 +5,9 @@ import {
     clampLyricTimelineOffset,
     parseLyricTimelineOffsetInput,
     stepLyricTimelineOffset,
-} from '../../../src/components/panelTab/lyricTimelineOffset';
+} from '../../../../src/utils/lyrics/timelineOffset';
 
-// test/unit/panelTab/lyricTimelineOffset.test.ts
+// test/unit/utils/lyrics/timelineOffset.test.ts
 // 时间轴偏移控件：一次点击 125ms，手动输入只在文本完整时才提交。
 
 describe('lyric timeline offset', () => {

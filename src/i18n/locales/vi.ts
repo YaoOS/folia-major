@@ -4539,8 +4539,9 @@ export default {
     "replayGainTitle": "Cân bằng âm lượng",
     "lyricsSource": "Lời bài hát",
     "lyricTimelineOffset": "Lệch mốc thời gian",
-    "lyricTimelineOffsetHint": "Chỉ áp dụng cho lần phát này. Giá trị dương làm lời xuất hiện trễ hơn.",
+    "lyricTimelineOffsetHint": "Được ghi nhớ theo từng bài và áp dụng lại lần sau. Giá trị dương làm lời xuất hiện trễ hơn.",
     "resetLyricTimelineOffset": "Đặt lại độ lệch mốc thời gian",
+    "lyricOffsetRemembered": "Ghi nhớ theo bài",
     "coverSource": "Bìa",
     "metadataSource": "Siêu dữ liệu",
     "kugouNoCover": "Kugou không cung cấp ảnh bìa, do đó ảnh bìa nội bộ sẽ được giữ lại.",
@@ -5751,7 +5752,7 @@ export default {
         "sourceInfo": "Thông tin nguồn",
         "sourceGain": "Cân bằng âm lượng (ReplayGain)",
         "sourceLyrics": "Lời bài hát",
-        "sourceOffset": "Độ lệch thời gian",
+        "sourceOffset": "Độ lệch dòng thời gian",
         "sourceLyricsFile": "Nhập / xuất",
         "sourceFileDialog": "Cửa sổ tệp lời",
         "coverSettings": "Mở cài đặt",
@@ -6362,7 +6363,7 @@ export default {
         "sourceInfo": "Trên cùng là thông tin bài hát theo nguồn: tệp nội bộ hiển thị tên tệp, kích thước, bitrate và trạng thái lời bài hát, Navidrome hiển thị ID bài hát trên máy chủ, còn nguồn trực tuyến không có khối này.",
         "sourceGain": "“Cân bằng âm lượng” là ReplayGain: tắt, bài hát hoặc album. Giá trị ở bên phải tiêu đề là giá trị sẵn có của bài hát — T cho bài hát, A cho album — và hiển thị không khả dụng nếu tệp không có.",
         "sourceLyrics": "Hai biểu tượng nhỏ bên phải hàng lời bài hát: một để nhập hoặc xuất tệp lời (lrc / vtt / ttml / qrc / yrc / krc / txt / fia), một để khớp trực tuyến. Thanh bên dưới cho biết phiên bản đang dùng; sau khi nhập, một ô thứ hai sẽ xuất hiện để chuyển đổi lại.",
-        "sourceOffset": "“Lệch mốc thời gian” ở dưới cùng điều chỉnh theo bước 250ms hoặc nhập số; giá trị dương làm lời bài hát xuất hiện trễ hơn. Cài đặt này chỉ áp dụng tạm thời cho lần phát này — muốn áp dụng lâu dài, hãy dùng độ lệch toàn cục trong cài đặt, hai giá trị này sẽ cộng dồn với nhau.",
+        "sourceOffset": "“Lệch mốc thời gian” ở dưới cùng điều chỉnh theo bước 125ms hoặc nhập số; giá trị dương làm lời bài hát xuất hiện trễ hơn. Nó được ghi nhớ theo từng bài nên lần sau phát lại sẽ tự áp dụng — độ lệch toàn cục trong cài đặt vẫn cộng vào.",
         "sourceLyricsFile": "Biểu tượng bên trái ở hàng lời bài hát là nhập / xuất: cả hai nằm chung trong một cửa sổ, bạn có thể chọn sau khi mở.",
         "sourceExportFormats": "Phần trên cửa sổ để nhập: lrc, vtt, ttml, qrc, yrc, krc, txt và tệp .fia xuất từ Folia. Bài hát từ Navidrome không thể nhập, nên cửa sổ chỉ hiển thị xuất. Hai ô bên dưới để lưu bài hát này: .fia giữ lại mốc thời gian từng từ, bản dịch, bè và phân đoạn đã lưu để nhập lại nguyên vẹn; .lrc là LRC nâng cao các trình phát khác đọc được, nhưng các chi tiết riêng của Folia sẽ bị bỏ qua.",
         "sourceExportBatch": "Hàng dưới cùng là xuất hàng loạt: mở trang xuất trong bảng lệnh và lưu tất cả lời bài hát được lưu vào bộ nhớ đệm trên thiết bị này cùng lúc. Hàng lời bài hát trong Cài đặt · Lưu trữ cũng có lối vào tương tự.",
@@ -6395,7 +6396,7 @@ export default {
         "autoBest": "Khi bật “tự động chọn nguồn tốt nhất”, Folia sẽ tìm bài hát trên NetEase, AMLLDB, QQ và KuGou rồi lấy bản khớp từng từ chuẩn xác nhất. Điểm trừ là tính năng này sẽ ghi đè nguồn đã chọn thủ công ở tab nguồn — nếu lựa chọn thủ công không giữ nguyên, thường là vì lý do này.",
         "priority": "Hai thẻ bên dưới quyết định ưu tiên lời bài hát nội bộ hay trực tuyến. Khi tệp nội bộ có sẵn lời và cũng tìm thấy lời trực tuyến, cài đặt này sẽ phân xử.",
         "globalOffset": "“Độ lệch dòng thời gian toàn cục” mở thước đo toàn màn hình để dịch chuyển lời bài hát sớm hoặc muộn hơn — thường dùng để bù độ trễ cố định của card âm thanh hoặc Bluetooth.",
-        "offsetSum": "Trùng tên với độ lệch ±250ms ở tab nguồn nhưng không giống nhau: độ lệch đó chỉ áp dụng cho bài hát hiện tại và mất khi chuyển bài, còn độ lệch này có hiệu lực toàn cục và lâu dài. Cả hai giá trị cộng dồn, nên khi một bài bị lệch nhiều, hãy kiểm tra cả hai."
+        "offsetSum": "Trùng tên với độ lệch ±125ms ở tab nguồn nhưng không giống nhau: độ lệch đó được ghi nhớ riêng cho từng bài, còn độ lệch này có hiệu lực toàn cục và lâu dài. Cả hai giá trị cộng dồn, nên khi một bài bị lệch nhiều, hãy kiểm tra cả hai."
       },
       "gridHotkey": {
         "off": "Trên trang Không gian Bravais và các trang bộ sưu tập, phím chữ bất kỳ sẽ lọc trang ngay mà không cần nhấp vào ô tìm kiếm. Mặc định bao gồm cả phím S, nên nhấn S trên trang dạng lưới sẽ mở bộ lọc thay vì cửa sổ lệnh.",

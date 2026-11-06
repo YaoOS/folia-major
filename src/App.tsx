@@ -150,7 +150,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { clampMediaVolume, toSafeRemoteUrl } from './utils/appPlaybackHelpers';
 import { hasLoopedToStart } from './services/playedTrackCache';
 import { getOnlineProviderIdForSong, isLocalPlaybackSong, isNavidromePlaybackSong, isStagePlaybackSong } from './utils/appPlaybackGuards';
-import { writeLyricOffset } from './utils/lyrics/lyricOffsetMemory';
+import { lyricOffsetSongKey, writeLyricOffset } from './utils/lyrics/lyricOffsetMemory';
+import { clampLyricTimelineOffset } from './utils/lyrics/timelineOffset';
 import { FALLBACK_AI_DUAL_THEME } from './services/themeSanitizer';
 import { BASE_DUAL_THEME, DAYLIGHT_THEME, DEFAULT_THEME } from './services/baseThemes';
 import { initializeSyncCoordinator } from './services/sync/syncCoordinator';
@@ -559,8 +560,10 @@ export default function App() {
     const setLyricsStable = useCallback((nextLyrics: LyricData | null) => setLyricsRef.current(nextLyrics), []);
 
     const handleLyricTimelineOffsetChange = useCallback((offsetMs: number) => {
-        setLyricTimelineOffsetMs(offsetMs);
-        writeLyricOffset(currentSongFullRef.current?.id, offsetMs);
+        // 越界的手输值在这里就收口，界面、播放与记忆三处看到的都是同一个数。
+        const nextOffsetMs = clampLyricTimelineOffset(offsetMs);
+        setLyricTimelineOffsetMs(nextOffsetMs);
+        writeLyricOffset(lyricOffsetSongKey(currentSongFullRef.current), nextOffsetMs);
     }, []);
 
     // What every lyric consumer (visualizers, OBS source, Stage/Remote mirrors, lyric API) actually

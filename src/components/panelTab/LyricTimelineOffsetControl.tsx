@@ -46,6 +46,13 @@ const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
                 signed
                 label={t('localMusic.lyricTimelineOffset')}
             />
+            {/* 非 0 的值会被按歌曲记住（utils/lyrics/lyricOffsetMemory），这里明说一句，免得以为换歌就丢。 */}
+            <span
+                aria-live="polite"
+                className={`st-t-move ml-1 text-[10px] leading-[18px] text-[color:var(--st-t3)] transition-opacity ${hasOffset ? 'opacity-100' : 'opacity-0'}`}
+            >
+                {hasOffset ? t('localMusic.lyricOffsetRemembered') : ''}
+            </span>
         </PanelRow>
     );
 };

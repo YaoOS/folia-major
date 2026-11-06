@@ -5,12 +5,16 @@
 // visualizer consumes, so this module deliberately does NOT touch any parsing, timing or
 // visualizer logic. It only decides what the offset STARTS at when a song loads: the app used
 // to reset it to 0 on every track change, throwing away a user's manual sync correction. Here we
-// remember each song's last-used offset (keyed by the same song id the reset effect already uses)
+// remember each song's last-used offset (keyed by the song's playback source ref, and clamped)
 // and restore it the next time that song plays. A self-contained add-on: persist a number, recall
 // a number.
 //
 // Storage follows the project convention (direct localStorage, snake_case key): a single JSON map
-// of songId -> offsetMs under 'lyric_timeline_offsets'.
+// of songKey -> offsetMs under 'lyric_timeline_offsets'.
+
+import { clampLyricTimelineOffset } from './timelineOffset';
+import { getPlaybackSourceRef } from '../appPlaybackGuards';
+import type { SongResult } from '../../types';
 
 const STORAGE_KEY = 'lyric_timeline_offsets';
 // Safety valve so the map can't grow without bound over a library's lifetime. A Map keeps true
@@ -69,7 +73,8 @@ export const readLyricOffset = (songKey: SongKey): number => {
     if (!key) {
         return 0;
     }
-    return hydrate().get(key) ?? 0;
+    const stored = hydrate().get(key);
+    return stored === undefined ? 0 : clampLyricTimelineOffset(stored);
 };
 
 /** Remember (or forget, when 0) this song's manual offset. No-op without a stable song key. */
@@ -81,8 +86,9 @@ export const writeLyricOffset = (songKey: SongKey, offsetMs: number): void => {
     const map = hydrate();
     // Re-key so the newest write moves to the end (keeps the overflow trim below LRU-ordered).
     map.delete(key);
-    if (Number.isFinite(offsetMs) && offsetMs !== 0) {
-        map.set(key, offsetMs);
+    const clamped = clampLyricTimelineOffset(offsetMs);
+    if (clamped !== 0) {
+        map.set(key, clamped);
     }
     while (map.size > MAX_ENTRIES) {
         const oldest = map.keys().next().value as string | undefined;
@@ -93,3 +99,20 @@ export const writeLyricOffset = (songKey: SongKey, offsetMs: number): void => {
     }
     persist(map);
 };
+
+/**
+ * 这首歌在记忆里的键。只拿 `song.id` 当键会把不同平台号码相同的歌串在一起（网易云与 QQ 的数字
+ * id 撞得上），所以用 `getPlaybackSourceRef` 的 kind + providerId + mediaId：本地歌曲是扫描稳定的
+ * 路径摘要，Navidrome 是服务器侧 id，在线歌曲按平台分开。
+ */
+export const lyricOffsetSongKey = (song: SongResult | null | undefined): string | null => {
+    if (!song) return null;
+    const sourceRef = getPlaybackSourceRef(song);
+    if (sourceRef.kind === 'online') {
+        return `online:${sourceRef.providerId}:${sourceRef.mediaId}`;
+    }
+    return `${sourceRef.kind}:${sourceRef.mediaId}`;
+};
+
+/** 记忆里这首歌还留着的偏移（读不到就是 0），给界面显示「已记住」用。 */
+export const hasLyricOffsetMemory = (songKey: SongKey): boolean => readLyricOffset(songKey) !== 0;

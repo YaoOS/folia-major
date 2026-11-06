@@ -1,5 +1,5 @@
-// src/components/panelTab/lyricTimelineOffset.ts
-// 「时间轴偏移」控件的步进与输入解析：一次点击 125ms，也可以直接键入数字。
+// src/utils/lyrics/timelineOffset.ts
+// 「时间轴偏移」的步进与输入解析：一次点击 125ms，也可以直接键入数字。
 // 纯函数，组件只管渲染与本地状态；边界（范围、半成品输入、非法文本）都由单测覆盖。
 
 /** 一次点击/一次方向键的步进。 */
