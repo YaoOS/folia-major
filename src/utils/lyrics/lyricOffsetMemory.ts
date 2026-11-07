@@ -101,8 +101,8 @@ export const writeLyricOffset = (songKey: SongKey, offsetMs: number): void => {
 };
 
 /**
- * 这首歌在记忆里的键。只拿 `song.id` 当键会把不同平台号码相同的歌串在一起（网易云与 QQ 的数字
- * id 撞得上），所以用 `getPlaybackSourceRef` 的 kind + providerId + mediaId：本地歌曲是扫描稳定的
+ * 这首歌在记忆里的键。只拿 `song.id` 当键会把不同平台号码相同的歌串在一起（两家平台都用纯数字
+ * id，撞得上），所以用 `getPlaybackSourceRef` 的 kind + providerId + mediaId：本地歌曲是扫描稳定的
  * 路径摘要，Navidrome 是服务器侧 id，在线歌曲按平台分开。
  */
 export const lyricOffsetSongKey = (song: SongResult | null | undefined): string | null => {

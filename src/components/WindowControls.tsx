@@ -8,8 +8,6 @@ export default function WindowControls({
     isDaylight = false,
     isMainWindowClickThroughEnabled = false,
     hideFullscreenButton,
-    onRecordVideo,
-    isVideoRecording = false,
     onPreciseRecordVideo,
     isPreciseVideoRecording = false,
 }: {
@@ -18,8 +16,6 @@ export default function WindowControls({
     isMainWindowClickThroughEnabled?: boolean;
     hideFullscreenButton: boolean;
     /** 给了才显示录制按钮；录制期间整窗点击穿透，按钮本来也点不到。 */
-    onRecordVideo?: () => void;
-    isVideoRecording?: boolean;
     /** 精确录制（慢录+ffmpeg 合成）：完整版 ffmpeg 可用时才由 App 传入。 */
     onPreciseRecordVideo?: () => void;
     isPreciseVideoRecording?: boolean;
@@ -105,19 +101,6 @@ export default function WindowControls({
             >
                 <Radio size={15} />
             </button>
-            {onRecordVideo && (
-                <button
-                    className={remoteBtnClass}
-                    title={t(isVideoRecording ? 'ui.recordingVideo' : 'ui.recordVideo')}
-                    aria-label={t(isVideoRecording ? 'ui.recordingVideo' : 'ui.recordVideo')}
-                    aria-pressed={isVideoRecording}
-                    tabIndex={remoteControlVisible ? 0 : -1}
-                    disabled={isVideoRecording}
-                    onClick={onRecordVideo}
-                >
-                    <CircleDot size={15} className={isVideoRecording ? 'animate-pulse text-red-500' : undefined} />
-                </button>
-            )}
             {onPreciseRecordVideo && (
                 <button
                     className={remoteBtnClass}

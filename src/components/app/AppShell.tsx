@@ -30,9 +30,6 @@ type AppShellProps = {
     onClickThroughTransportAction: (action: TransportButtonAction) => void;
     isDaylight: boolean;
     theme: Theme;
-    /** 一键录制（Electron 桌面）：实时录制，从 0 开始录到歌曲结束，期间整窗点击穿透。 */
-    onRecordVideo?: () => void;
-    isVideoRecording?: boolean;
     /** 精确录制：离线逐帧渲染 + ffmpeg 合成（需要完整版 ffmpeg，主进程探测后由 App 传入）。 */
     onPreciseRecordVideo?: () => void;
     isPreciseVideoRecording?: boolean;
@@ -68,8 +65,6 @@ const AppShell: React.FC<AppShellProps> = ({
     onToggleMainWindowClickThrough,
     onClickThroughTransportAction,
     isDaylight,
-    onRecordVideo,
-    isVideoRecording,
     onPreciseRecordVideo,
     isPreciseVideoRecording,
     theme,
@@ -89,7 +84,7 @@ const AppShell: React.FC<AppShellProps> = ({
     // 标题栏右侧的窗口按钮是固定宽度的 flex：remote、两颗录制、全屏、最小化、最大化、关闭各 44px。
     // 点击穿透的锁和切歌组原先按「5 颗按钮」写死 right-[180px] / right-[224px]，多出录制按钮后就会
     // 压在第一颗录制按钮上，所以这里按实际渲染的按钮数算，而不是再写一组魔数。
-    const titlebarRecordButtons = (onRecordVideo ? 1 : 0) + (onPreciseRecordVideo ? 1 : 0);
+    const titlebarRecordButtons = onPreciseRecordVideo ? 1 : 0;
     // remote、最小化、最大化/还原、关闭共 4 颗，加上全屏（隐藏时不计）和两颗录制。
     const titlebarControlsWidth = TITLEBAR_BUTTON_WIDTH * (4 + (hasFullscreenTitlebarButton ? 1 : 0) + titlebarRecordButtons);
     // 锁贴在窗口按钮左边 4px；切歌组再往左让开锁的 28px 加 6px 间隙。
@@ -264,8 +259,6 @@ const AppShell: React.FC<AppShellProps> = ({
                                 isDaylight={isDaylight}
                                 isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
                                 hideFullscreenButton={hideFullscreenButton}
-                                onRecordVideo={onRecordVideo}
-                                isVideoRecording={isVideoRecording}
                                 onPreciseRecordVideo={onPreciseRecordVideo}
                                 isPreciseVideoRecording={isPreciseVideoRecording}
                             />

@@ -1449,10 +1449,10 @@ export default function App() {
     useHifiMediaSessionKeepAlive();
     useHifiWebRouteNotice();
 
+    // 实时录制不再有按钮，但 exportState 仍要喂给 OBS / Stage 的状态镜像。
     const {
         exportState,
         handleExportCommand,
-        startRecording,
         isRecording: isVideoRecording,
     } = useElectronVideoExportController({
         isElectronWindow,
@@ -1462,7 +1462,7 @@ export default function App() {
         resumePlayback,
     });
 
-    // 精确录制：离线逐帧渲染 + ffmpeg 合成。与实时录制互斥（两边各自有 runningRef，这里再挡一层）。
+    // 渲染录制：逐帧离线渲染成 PNG 序列，再由 ffmpeg 按 60fps 合成。与实时导出互斥（两边各自有 runningRef，这里再挡一层）。
     const {
         startPreciseExport,
         preciseFfmpegAvailable,
@@ -1782,7 +1782,6 @@ export default function App() {
         next: handleNextTrack,
         prev: handlePrevTrack,
         playSong,
-        startVideoRecording: isElectronWindow ? startRecording : undefined,
         shuffleQueue,
         clearQueue,
         applyQueueBatchOperation,
@@ -2763,8 +2762,6 @@ export default function App() {
             isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
             showMainWindowClickThroughToggle={isMainWindowClickThroughEnabled ? isClickThroughToggleHotspotActive : isTitlebarRevealed}
             isDaylight={isDaylight}
-            onRecordVideo={isElectronWindow ? startRecording : undefined}
-            isVideoRecording={isVideoRecording}
             onPreciseRecordVideo={isElectronWindow && preciseFfmpegAvailable ? startPreciseRecording : undefined}
             isPreciseVideoRecording={isPreciseRecording}
             theme={theme}

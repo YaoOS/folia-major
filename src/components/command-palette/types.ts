@@ -175,8 +175,6 @@ export type CommandPalettePlaybackContext = {
     queuePaletteKeepOpen: boolean;
     setQueuePaletteKeepOpen: (enable: boolean) => void;
     playSong: (song: SongResult, queue?: SongResult[]) => void | Promise<void>;
-    /** 一键录制当前歌曲（Electron 桌面）：从 0 开始，期间整窗点击穿透，歌曲结束自动停止。 */
-    startVideoRecording?: () => void;
     /** 精确录制：离线逐帧渲染后由 ffmpeg 合成，绝不掉帧（需要完整版 ffmpeg）。 */
     startPreciseVideoRecording?: () => void;
     shuffleQueue: () => void;

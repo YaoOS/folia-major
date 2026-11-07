@@ -7990,6 +7990,77 @@ ipcMain.handle('precise-video-export-compose', async (event, payload) => {
   return { size: stat.size, audioUsed: Boolean(audioInput) };
 });
 
+/**
+ * 逐帧渲染：一帧一张 PNG。窗口内容由主进程截（渲染层只负责把这一帧摆好），
+ * 因此画面与屏幕上完全一致，且每帧都是完整渲染——不是录屏，掉了就是掉了。
+ */
+ipcMain.handle('precise-video-export-frames-dir', async (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to open a frame directory.');
+  }
+  const dir = path.join(app.getPath('temp'), 'folia-precise-frames', `${Date.now()}-${process.pid}`);
+  await fsp.mkdir(dir, { recursive: true });
+  return { dir };
+});
+
+ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to capture a frame.');
+  }
+  const dir = typeof payload?.dir === 'string' ? payload.dir : '';
+  const index = Number(payload?.index);
+  if (!dir || !Number.isInteger(index) || index < 0) {
+    throw new Error('precise-video-export-capture-frame: invalid payload.');
+  }
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) throw new Error('precise-video-export-capture-frame: no window.');
+  let image = await win.webContents.capturePage();
+  const width = Number(payload?.width) || 0;
+  const height = Number(payload?.height) || 0;
+  const size = image.getSize();
+  if (width > 0 && height > 0 && (size.width !== width || size.height !== height)) {
+    image = image.resize({ width, height, quality: 'best' });
+  }
+  const file = path.join(dir, `frame-${String(index).padStart(6, '0')}.png`);
+  await fsp.writeFile(file, image.toPNG());
+  return { path: file, width: image.getSize().width, height: image.getSize().height };
+});
+
+ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to compose a frame export.');
+  }
+  const status = await resolvePreciseFfmpegStatus(false);
+  if (!status.available || !status.path) {
+    throw new Error('Full ffmpeg is not available.');
+  }
+  const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : '';
+  if (!outputPath || !Array.isArray(payload?.args)) {
+    throw new Error('precise-video-export-compose-frames: invalid payload.');
+  }
+  await preciseVideoExport.runPreciseCompose({
+    ffmpegPath: status.path,
+    args: payload.args,
+  });
+  const stat = await fsp.stat(outputPath).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size < 1024) {
+    throw new Error('ffmpeg produced an empty file.');
+  }
+  return { size: stat.size };
+});
+
+ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to remove a frame directory.');
+  }
+  if (typeof dir !== 'string' || !dir) return false;
+  const root = path.join(app.getPath('temp'), 'folia-precise-frames');
+  // 只删自己开在临时目录下的那一份。
+  if (!path.resolve(dir).startsWith(path.resolve(root))) return false;
+  await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  return true;
+});
+
 /** 把渲染层给的音频字节落到临时文件（原始音源：本地文件 / 在线 URL 由渲染层先取回）。 */
 ipcMain.handle('precise-video-export-write-audio-temp', async (event, name, data) => {
   if (!isTrustedMainWindowContents(event.sender)) {

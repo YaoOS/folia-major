@@ -1,8 +1,9 @@
 // src/hooks/usePreciseVideoExport.ts
-// 「精确录制」：离线逐帧渲染。播放保持暂停，按成片帧率一步步推进 audio.currentTime、
-// 写入该时刻的离线频谱（与实时 AnalyserNode 同参数预计算），每帧等渲染提交后才走下一帧；
-// MediaRecorder 只收无声视频，结束后主进程用完整版 ffmpeg 恒定帧率编码并拼上原始音源。
-// 画面绝不掉帧（每帧不限时），音频与原始音源逐位一致。
+// 「渲染录制」：离线逐帧渲染。播放保持暂停，按 60fps 一步步推进 audio.currentTime、写入该时刻
+// 的离线频谱（与实时 AnalyserNode 同参数预计算），等这一帧渲染并提交后，由主进程把它截成 PNG；
+// 结束后完整版 ffmpeg 按 60fps 把帧序列编码成 H.264 并拼上原始音源。
+// 慢（一帧几十到几百毫秒），但每一帧都是完整渲染的整帧——不经过录屏，掉帧无从发生；
+// 音频与原始音源逐位一致。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -14,17 +15,13 @@ import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { useAppChromeStore } from '../stores/useAppChromeStore';
 import { setIsPanelOpen } from '../stores/useAppViewStore';
 import {
-    getMainWindowVideoCaptureStream,
     installVideoExportCursorGuard,
-    stopMediaStream,
     wait,
     waitForExportViewport,
 } from '../services/electronVideoExport';
-import { createPresetSizedVideoStream } from '../services/videoExportFramePipeline';
 import { createEscapeTapCounter } from '../utils/escapeTapCounter';
 import {
-    buildPreciseCaptureRecorderOptions,
-    buildPreciseExportFfmpegArgs,
+    buildFrameSequenceFfmpegArgs,
     buildPreciseExportPlan,
     resolvePreciseVideoBitrate,
 } from '../services/preciseVideoExportPlanner';
@@ -72,7 +69,7 @@ export const usePreciseVideoExport = ({
 
     const [exportState, setExportState] = useState<VideoExportState>(idleVideoExportState);
     const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean | null>(null);
-    const recorderRef = useRef<MediaRecorder | null>(null);
+    const framesDirRef = useRef<string | null>(null);
     const cancelRequestedRef = useRef(false);
     const runningRef = useRef(false);
 
@@ -91,12 +88,9 @@ export const usePreciseVideoExport = ({
         return () => { active = false; };
     }, [isElectronWindow]);
 
+    // 取消只是举起旗子：逐帧循环在下一帧开头看到它就收手，已渲染的帧目录随后清掉。
     const stopActiveExport = useCallback((discard: boolean) => {
         cancelRequestedRef.current = discard;
-        const recorder = recorderRef.current;
-        if (recorder && recorder.state !== 'inactive') {
-            recorder.stop();
-        }
     }, []);
 
     const startPreciseExport = useCallback(async (preset: VideoExportPreset) => {
@@ -128,18 +122,16 @@ export const usePreciseVideoExport = ({
         }
         const outputPath = saveResult.filePath.endsWith('.mp4') ? saveResult.filePath : `${saveResult.filePath}.mp4`;
 
-        // 慢速视频也走分块写：一份 4 分钟的歌慢录 16 分钟，WebM 会到几百 MB。
-        const videoTempSession = await electron.openVideoExportFile(`${outputPath}.slow.webm.tmp`);
-        let videoStream: MediaStream | null = null;
-        let combinedStream: MediaStream | null = null;
+        // 逐帧渲染：一帧一张 PNG 落盘，结束后由完整版 ffmpeg 按固定帧率编码。
+        // 慢是慢，但每帧都是渲染完的整帧——不经过录屏，掉帧无从发生。
+        const framesSession = await electron.openPreciseExportFramesDir();
+        const framesDir = framesSession.dir;
+        framesDirRef.current = framesDir;
         let removeCursorGuard: (() => void) | null = null;
-        let presetStreamCleanup: (() => void) | null = null;
         let progressIntervalId: number | null = null;
         let endedListener: (() => void) | null = null;
         let escapeExitListener: ((event: KeyboardEvent) => void) | null = null;
         let clickThroughBeforeRecording: boolean | null = null;
-        let writeChain: Promise<void> = Promise.resolve();
-        let writeError: unknown = null;
         let audioTempPath: string | null = null;
         const previousPlaybackRate = audioElement.playbackRate;
         const wasPaused = audioElement.paused;
@@ -198,12 +190,6 @@ export const usePreciseVideoExport = ({
                 await prepareWindow();
                 await waitForExportViewport(preset);
             }
-            videoStream = await getMainWindowVideoCaptureStream(preset);
-            const presetSized = createPresetSizedVideoStream(videoStream, preset);
-            videoStream = presetSized.stream;
-            presetStreamCleanup = presetSized.cleanup;
-            combinedStream = videoStream;
-
             // ---- 离线频谱：可视化器的音频响应在逐帧步进时也用真实数据 ----
             // 用原始音源解码出的 WAV 预计算每个时间点的频谱（与实时 AnalyserNode 同参数）。
             let spectrum: OfflineAudioSpectrum | null = null;
@@ -234,38 +220,13 @@ export const usePreciseVideoExport = ({
                 }
             }
 
-            const recorder = new MediaRecorder(combinedStream, buildPreciseCaptureRecorderOptions(preset, plan.fps));
-            recorderRef.current = recorder;
-            const requestStop = () => {
-                if (recorder.state !== 'inactive') {
-                    recorder.stop();
-                }
-            };
-            recorder.ondataavailable = event => {
-                const chunk = event.data;
-                if (chunk.size === 0) return;
-                writeChain = writeChain
-                    .then(async () => {
-                        if (writeError !== null || cancelRequestedRef.current) return;
-                        await electron.appendVideoExportChunk(videoTempSession, await chunk.arrayBuffer());
-                    })
-                    .catch(error => {
-                        writeError ??= error;
-                        requestStop();
-                    });
-            };
-            const stopped = new Promise<void>((resolve, reject) => {
-                recorder.onerror = () => reject(new Error(t('export.recorderUnknownError')));
-                recorder.onstop = () => resolve();
-            });
-
-            // ---- 离线逐帧步进：每一帧不限时，渲染稳了才推进 ----
+            // ---- 逐帧渲染：每一帧不限时，渲染稳了才截图 ----
             // 可视化器跟 audio.currentTime / audioBands 对齐：每帧步进 currentTime、写入该时刻
-            // 的离线频谱，然后等三个 rAF（等 Pixi 把这一帧画完且合成器提交），采集端按时间戳
-            // 收帧，成片里每帧都是完整渲染的。音频保持静音暂停——播放根本没在跑。
+            // 的离线频谱，等三个 rAF（等 Pixi 把这一帧画完且合成器提交），再让主进程把这一帧
+            // 截成 PNG。录出来的每一帧都是完整渲染的整帧。音频保持静音暂停——播放根本没在跑。
             audioElement.muted = true;
             const FRAME_STEP_MS = 1000 / plan.fps;
-            const totalFrames = Math.max(1, Math.round(plan.durationSec * plan.fps));
+            const totalFrames = plan.totalFrames;
             const writeSpectrumAt = (timeSec: number) => {
                 const frame = spectrum?.at(timeSec);
                 if (!frame) return;
@@ -305,7 +266,6 @@ export const usePreciseVideoExport = ({
                 requestAnimationFrame(tick);
             });
 
-            recorder.start(1000);
             setExportState(prev => ({ ...prev, status: 'recording', countdown: null }));
 
             for (let frameIndex = 0; frameIndex < totalFrames && !cancelRequestedRef.current; frameIndex += 1) {
@@ -315,6 +275,15 @@ export const usePreciseVideoExport = ({
                 currentTime.set(frameTimeSec);
                 lyricCurrentTime.set(frameTimeSec);
                 await settleFrames();
+                if (!cancelRequestedRef.current) {
+                    // 主进程截图：这一刻窗口表面就是这一帧的完整渲染结果。
+                    await electron.capturePreciseExportFrame({
+                        dir: framesDir,
+                        index: frameIndex,
+                        width: preset.width,
+                        height: preset.height,
+                    });
+                }
                 if (frameIndex % plan.fps === 0) {
                     setExportState(prev => ({
                         ...prev,
@@ -323,10 +292,6 @@ export const usePreciseVideoExport = ({
                     }));
                 }
             }
-            requestStop();
-
-            await stopped;
-            await writeChain;
             if (progressIntervalId !== null) {
                 window.clearInterval(progressIntervalId);
                 progressIntervalId = null;
@@ -335,47 +300,30 @@ export const usePreciseVideoExport = ({
                 setExportState(idleVideoExportState());
                 return;
             }
-            if (writeError !== null) {
-                throw writeError instanceof Error ? writeError : new Error(String(writeError));
-            }
 
-            // ---- 合成阶段：恒定帧率 + 原始音轨 ----
+            // ---- 合成阶段：帧序列按 60fps 编码，再拼上原始音轨 ----
             setExportState(prev => ({ ...prev, status: 'finalizing', progress: 1 }));
-            const finished = await electron.finishVideoExportFile(videoTempSession);
-            const slowVideoPath = finished.filePath;
-
-            const args = buildPreciseExportFfmpegArgs({
-                videoInput: slowVideoPath,
+            const framesPattern = `${framesDir}/frame-%06d.png`;
+            const args = buildFrameSequenceFfmpegArgs({
+                framesPattern,
                 audioInput: audioTempPath,
                 outputPath,
                 fps: plan.fps,
-                slowRatio: 1,
                 videoBitrate: resolvePreciseVideoBitrate(preset),
             });
             // 原始音源 copy 进 mp4 失败（少见容器）时退回无声成片。
-            await electron.composePreciseVideoExport({
-                videoInput: slowVideoPath,
-                audioInput: audioTempPath,
-                outputPath,
-                args,
-            }).catch(async error => {
+            await electron.composePreciseExportFrames({ outputPath, args }).catch(async error => {
                 if (!audioTempPath) throw error;
-                const fallbackArgs = buildPreciseExportFfmpegArgs({
-                    videoInput: slowVideoPath,
+                const fallbackArgs = buildFrameSequenceFfmpegArgs({
+                    framesPattern,
                     audioInput: null,
                     outputPath,
                     fps: plan.fps,
-                    slowRatio: 1,
                     videoBitrate: resolvePreciseVideoBitrate(preset),
                 });
-                void error;
-                await electron.composePreciseVideoExport({
-                    videoInput: slowVideoPath,
-                    audioInput: null,
-                    outputPath,
-                    args: fallbackArgs,
-                });
+                await electron.composePreciseExportFrames({ outputPath, args: fallbackArgs });
             });
+            await electron.removePreciseExportFramesDir(framesDir).catch(() => {});
 
             setExportState({
                 ...idleVideoExportState(),
@@ -405,7 +353,6 @@ export const usePreciseVideoExport = ({
             if (escapeExitListener) {
                 window.removeEventListener('keydown', escapeExitListener, true);
             }
-            recorderRef.current = null;
             audioElement.playbackRate = previousPlaybackRate;
             audioElement.muted = false;
             audioElement.loop = previousLoop;
@@ -414,12 +361,13 @@ export const usePreciseVideoExport = ({
                 audioElement.currentTime = previousTime;
                 currentTime.set(previousTime);
             }
-            stopMediaStream(videoStream);
-            stopMediaStream(combinedStream);
             setIsPlayerChromeHidden(false);
             setIsVideoExportRecording(false);
             removeCursorGuard?.();
-            presetStreamCleanup?.();
+            if (framesDirRef.current) {
+                void electron?.removePreciseExportFramesDir(framesDirRef.current).catch(() => {});
+                framesDirRef.current = null;
+            }
             if (clickThroughBeforeRecording === false) {
                 void electron?.setMainWindowClickThroughEnabled(false).catch(() => {});
             }

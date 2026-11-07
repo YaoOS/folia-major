@@ -36,7 +36,7 @@ export type PlaybackCommandContextDeps = Pick<
     | 'isPersonalFmModeSupported' | 'setPersonalFmSelection' | 'isRecommendationPreferencesOffered'
     | 'runAutoMatchBestLyric' | 'toggleCurrentSongPureMusicMark'
     | 'toggleSongLike' | 'isSongLiked'
-    | 'startVideoRecording' | 'startPreciseVideoRecording'
+    | 'startPreciseVideoRecording'
 > & {
     playSong: (song: SongResult, queue?: SongResult[], isFmCall?: boolean, options?: PlaybackNavigationOptions) => void | Promise<void>;
 };

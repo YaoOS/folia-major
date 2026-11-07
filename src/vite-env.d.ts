@@ -1125,6 +1125,13 @@ declare global {
       writePreciseExportAudioTemp: (name: string, data: ArrayBuffer) => Promise<ElectronPreciseTempFile>;
       /** 离线逐帧：把音源解码成 16bit/44.1k 单声道 WAV 字节（渲染层做频谱）。 */
       decodePreciseExportAudioWav: (audioPath: string) => Promise<Uint8Array>;
+      /** 逐帧渲染：开一个帧序列目录（每次导出一个）。 */
+      openPreciseExportFramesDir: () => Promise<{ dir: string }>;
+      /** 截当前这一帧并写成 PNG；窗口此时已按预设尺寸摆好。 */
+      capturePreciseExportFrame: (payload: { dir: string; index: number; width: number; height: number }) => Promise<{ path: string; width: number; height: number }>;
+      /** 帧序列 + 原始音源 → 成片；args 由 planner 的纯函数生成。 */
+      composePreciseExportFrames: (payload: { outputPath: string; args: string[] }) => Promise<{ size: number }>;
+      removePreciseExportFramesDir: (dir: string) => Promise<boolean>;
       getStageStatus: () => Promise<StageStatus>;
       setStageEnabled: (enabled: boolean) => Promise<StageStatus>;
       regenerateStageToken: () => Promise<StageStatus>;
