@@ -113,7 +113,13 @@ export const usePreciseVideoExport = ({
             return;
         }
 
-        const plan = buildPreciseExportPlan(preset, Number.isFinite(duration) ? duration : audioElement.duration);
+        const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : audioElement.duration;
+        // 时长还不知道就没有帧数，渲出来会是 0 秒的空文件——先让音频加载完。
+        if (!Number.isFinite(knownDuration) || knownDuration <= 0) {
+            setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.preciseDurationUnknown') });
+            return;
+        }
+        const plan = buildPreciseExportPlan(preset, knownDuration);
         const saveResult = await electron.chooseVideoExportPath(
             `${(currentSong as SongResult).name?.trim() || 'folia-export'}-${preset.width}x${preset.height}-precise`,
             'mp4',
@@ -342,7 +348,7 @@ export const usePreciseVideoExport = ({
             restoreUi();
             setExportState(prev => ({ ...prev, status: 'finalizing', progress: 1 }));
             // 主进程负责拼 ffmpeg 参数（copy → aac → 无声三级兜底），这里只给语义。
-            await electron.composePreciseExportFrames({
+            const composed = await electron.composePreciseExportFrames({
                 framesDir,
                 audioInput: audioTempPath,
                 outputPath,
@@ -365,7 +371,12 @@ export const usePreciseVideoExport = ({
             });
             // 成片路径只在这条 toast 里露一次：录完不问一句，用户不知道文件去了哪儿。
             const fileName = outputPath.split(/[\\/]/).pop() || outputPath;
-            setStatusMessage({ type: 'success', text: t('export.preciseDone', { file: fileName }), durationMs: 8000 });
+            // 音轨连 aac 都编不进去时主进程会退成无声，这种「成了但是哑的」必须说出来。
+            if (composed && composed.audioUsed === false) {
+                setStatusMessage({ type: 'info', text: t('export.preciseNoAudioTrack', { file: fileName }), durationMs: 12000 });
+            } else {
+                setStatusMessage({ type: 'success', text: t('export.preciseDone', { file: fileName }), durationMs: 8000 });
+            }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             setExportState({

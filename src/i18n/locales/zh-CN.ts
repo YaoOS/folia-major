@@ -4422,6 +4422,8 @@ export default {
     "windowResizeFailed": "无法将主播放器窗口调整到导出分辨率。",
     "recordingCancelled": "录制已取消。",
     "recorderUnknownError": "录制器发生未知错误。",
+    "preciseNoAudioTrack": "影片已生成但没有音轨（这首的音源编码进不了 MP4）：{{file}}",
+    "preciseDurationUnknown": "还不知道这首歌有多长（音频还没加载出时长），先播放一下再渲染。",
     "preciseDone": "渲染完成：{{file}}",
     "preciseDiskSpaceLow": "临时盘空间不足，放不下这次渲染的帧序列。清理后再试，或换更低的预设分辨率。",
     "preciseAudioUnavailable": "拿不到这首歌的原始音源，渲染出来的影片会是静音的，已中止。",

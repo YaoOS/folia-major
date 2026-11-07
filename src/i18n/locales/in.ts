@@ -4423,6 +4423,8 @@ export default {
     "windowResizeFailed": "Gagal mengubah ukuran jendela pemutar ke resolusi ekspor.",
     "recordingCancelled": "Perekaman dibatalkan.",
     "recorderUnknownError": "Perekam mengalami kesalahan tidak dikenal.",
+    "preciseNoAudioTrack": "Video selesai tanpa trek audio (sumber ini tidak bisa dimux ke MP4): {{file}}",
+    "preciseDurationUnknown": "Durasi lagu belum diketahui (audio belum melaporkan durasi). Putar sekali, lalu render.",
     "preciseDone": "Render selesai: {{file}}",
     "preciseDiskSpaceLow": "Ruang disk sementara tidak cukup untuk urutan frame render ini. Kosongkan sebagian atau pilih preset lebih rendah.",
     "preciseAudioUnavailable": "Sumber audio asli tidak tersedia, jadi hasil render akan tanpa suara. Dibatalkan.",

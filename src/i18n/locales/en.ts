@@ -4423,6 +4423,8 @@ export default {
     "windowResizeFailed": "Failed to resize the player window to export resolution.",
     "recordingCancelled": "Recording cancelled.",
     "recorderUnknownError": "Recorder encountered an unknown error.",
+    "preciseNoAudioTrack": "Video rendered without an audio track (this source cannot be muxed into MP4): {{file}}",
+    "preciseDurationUnknown": "The track length is not known yet (the audio has not reported a duration). Start playback once, then render.",
     "preciseDone": "Render finished: {{file}}",
     "preciseDiskSpaceLow": "Not enough free space on the temp drive for this render's frame sequence. Free some space or pick a lower preset.",
     "preciseAudioUnavailable": "The original audio source is unavailable, so the render would be silent. Aborted.",

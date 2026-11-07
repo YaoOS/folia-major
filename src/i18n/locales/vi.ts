@@ -4423,6 +4423,8 @@ export default {
     "windowResizeFailed": "Không thể đổi kích thước cửa sổ theo độ phân giải xuất.",
     "recordingCancelled": "Đã hủy quay.",
     "recorderUnknownError": "Trình quay gặp lỗi không xác định.",
+    "preciseNoAudioTrack": "Video đã xong nhưng không có âm thanh (nguồn này không ghép được vào MP4): {{file}}",
+    "preciseDurationUnknown": "Chưa biết độ dài bài hát (âm thanh chưa báo thời lượng). Hãy phát một lần rồi kết xuất.",
     "preciseDone": "Kết xuất xong: {{file}}",
     "preciseDiskSpaceLow": "Ổ đĩa tạm không đủ chỗ cho chuỗi khung hình của lần kết xuất này. Hãy dọn bớt hoặc chọn preset thấp hơn.",
     "preciseAudioUnavailable": "Không lấy được nguồn âm thanh gốc nên video sẽ bị câm. Đã hủy.",
