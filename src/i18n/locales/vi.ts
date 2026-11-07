@@ -789,7 +789,7 @@ export default {
       "search-navidrome": { "title": "Tìm bài hát Navidrome", "description": "Tìm trong thư viện Navidrome" },
       "search-netease": { "title": "Tìm bài hát NetEase", "description": "Tìm trên NetEase Cloud Music" },
       "queue": { "title": "Hàng đợi", "description": "Tìm trong hàng đợi; dùng @ cho siêu dữ liệu và -- cho thao tác hàng loạt" },
-      "playback-record-video-precise": { "title": "Render video", "description": "Renders every frame offline at 60fps, then ffmpeg assembles it" },
+      "playback-record-video-precise": { "title": "Kết xuất video", "description": "Kết xuất từng khung ngoại tuyến ở 60fps rồi ffmpeg ghép lại" },
       "playback-volume": { "title": "Âm lượng", "description": "Điều chỉnh âm lượng phát" },
       "playback-fm-mode": { "title": "Chế độ FM cá nhân", "description": "Chuyển chế độ hoặc ngữ cảnh FM cá nhân" },
       "playback-station-mode": { "title": "Chế độ đài", "description": "Chuyển chế độ hoặc ngữ cảnh của đài đang phát" },
@@ -4423,6 +4423,10 @@ export default {
     "windowResizeFailed": "Không thể đổi kích thước cửa sổ theo độ phân giải xuất.",
     "recordingCancelled": "Đã hủy quay.",
     "recorderUnknownError": "Trình quay gặp lỗi không xác định.",
+    "preciseDone": "Kết xuất xong: {{file}}",
+    "preciseDiskSpaceLow": "Ổ đĩa tạm không đủ chỗ cho chuỗi khung hình của lần kết xuất này. Hãy dọn bớt hoặc chọn preset thấp hơn.",
+    "preciseAudioUnavailable": "Không lấy được nguồn âm thanh gốc nên video sẽ bị câm. Đã hủy.",
+    "preciseCaptureHidden": "Cửa sổ không hiển thị (thu nhỏ hoặc bị che hoàn toàn) nên không chụp được khung hình. Đã hủy.",
     "preciseFfmpegMissing": "Không tìm thấy ffmpeg bản đầy đủ (bản đi kèm chỉ dành cho âm thanh). Cài ffmpeg rồi thử lại, hoặc trỏ FOLIA_PRECISE_FFMPEG_PATH vào nó."
   },
   "player": {

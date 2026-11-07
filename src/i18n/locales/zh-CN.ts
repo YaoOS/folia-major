@@ -4422,6 +4422,10 @@ export default {
     "windowResizeFailed": "无法将主播放器窗口调整到导出分辨率。",
     "recordingCancelled": "录制已取消。",
     "recorderUnknownError": "录制器发生未知错误。",
+    "preciseDone": "渲染完成：{{file}}",
+    "preciseDiskSpaceLow": "临时盘空间不足，放不下这次渲染的帧序列。清理后再试，或换更低的预设分辨率。",
+    "preciseAudioUnavailable": "拿不到这首歌的原始音源，渲染出来的影片会是静音的，已中止。",
+    "preciseCaptureHidden": "窗口不可见（最小化或被完全遮挡），截不到画面，已中止。",
     "preciseFfmpegMissing": "未找到完整版 ffmpeg（应用自带的是音频专用版）。安装 ffmpeg 后重试，或用 FOLIA_PRECISE_FFMPEG_PATH 指定路径。",
   },
   "player": {

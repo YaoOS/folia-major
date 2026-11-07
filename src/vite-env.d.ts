@@ -1114,24 +1114,29 @@ declare global {
       appendVideoExportChunk: (sessionId: string, data: ArrayBuffer) => Promise<number>;
       finishVideoExportFile: (sessionId: string) => Promise<{ filePath: string; bytesWritten: number; finalized: boolean }>;
       abortVideoExportFile: (sessionId: string) => Promise<boolean>;
-      // 精确录制（慢速采集 + ffmpeg 合成）：完整版 ffmpeg 探测 / 合成 / 原始音源落临时文件。
+      // 渲染录制（逐帧渲染 + ffmpeg 合成）：完整版 ffmpeg 探测 / 原始音源落临时文件。
       getPreciseFfmpegStatus: (refresh?: boolean) => Promise<ElectronPreciseFfmpegStatus>;
-      composePreciseVideoExport: (payload: {
-        videoInput: string;
-        audioInput: string | null;
-        outputPath: string;
-        args: string[];
-      }) => Promise<ElectronPreciseComposeResult>;
       writePreciseExportAudioTemp: (name: string, data: ArrayBuffer) => Promise<ElectronPreciseTempFile>;
+      /** 开渲前问一次临时盘够不够（帧序列按张落盘，1080p 上万帧能到几个 GB）。 */
+      ensurePreciseExportSpace: (payload: { width: number; height: number; frames: number }) => Promise<{ ok: boolean; requiredBytes: number; freeBytes: number | null }>;
       /** 离线逐帧：把音源解码成 16bit/44.1k 单声道 WAV 字节（渲染层做频谱）。 */
       decodePreciseExportAudioWav: (audioPath: string) => Promise<Uint8Array>;
       /** 逐帧渲染：开一个帧序列目录（每次导出一个）。 */
       openPreciseExportFramesDir: () => Promise<{ dir: string }>;
-      /** 截当前这一帧并写成 PNG；窗口此时已按预设尺寸摆好。 */
+      /** 截当前这一帧并写成 JPEG；窗口此时已按预设尺寸摆好。 */
       capturePreciseExportFrame: (payload: { dir: string; index: number; width: number; height: number }) => Promise<{ path: string; width: number; height: number }>;
-      /** 帧序列 + 原始音源 → 成片；args 由 planner 的纯函数生成。 */
-      composePreciseExportFrames: (payload: { outputPath: string; args: string[] }) => Promise<{ size: number }>;
+      /** 帧序列 + 原始音源 → 成片；ffmpeg 参数由主进程拼，渲染层只给语义。 */
+      composePreciseExportFrames: (payload: {
+        framesDir: string;
+        audioInput: string | null;
+        outputPath: string;
+        fps: number;
+        width: number;
+        height: number;
+        durationSec: number;
+      }) => Promise<{ size: number; audioUsed: boolean }>;
       removePreciseExportFramesDir: (dir: string) => Promise<boolean>;
+      removePreciseExportAudioTemp: (audioPath: string) => Promise<boolean>;
       getStageStatus: () => Promise<StageStatus>;
       setStageEnabled: (enabled: boolean) => Promise<StageStatus>;
       regenerateStageToken: () => Promise<StageStatus>;

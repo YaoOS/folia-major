@@ -7831,6 +7831,7 @@ ipcMain.handle('video-export-choose-path', async (event, defaultName, extension,
     filters: [{ name: safeDisplayName, extensions: [safeExtension] }],
   });
 
+  lastVideoExportPath = result.canceled || !result.filePath ? null : result.filePath;
   return {
     canceled: result.canceled || !result.filePath,
     filePath: result.filePath || null,
@@ -7962,44 +7963,47 @@ ipcMain.handle('precise-video-export-ffmpeg-status', async (event, refresh) => {
 });
 
 /**
- * 把慢速视频 + 原始音源合成为成片。
- * payload.args 由渲染层 planner 生成（同一套纯函数有单测）；这里只负责进程与临时文件。
- */
-ipcMain.handle('precise-video-export-compose', async (event, payload) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    throw new Error('Untrusted renderer attempted to compose a precise export.');
-  }
-  const status = await resolvePreciseFfmpegStatus(false);
-  if (!status.available || !status.path) {
-    throw new Error('Full ffmpeg is not available.');
-  }
-  const videoInput = typeof payload?.videoInput === 'string' ? payload.videoInput : null;
-  const audioInput = typeof payload?.audioInput === 'string' && payload.audioInput ? payload.audioInput : null;
-  const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : null;
-  if (!videoInput || !outputPath || !Array.isArray(payload?.args)) {
-    throw new Error('precise-video-export-compose: invalid payload.');
-  }
-  await preciseVideoExport.runPreciseCompose({
-    ffmpegPath: status.path,
-    args: payload.args,
-  });
-  const stat = await fsp.stat(outputPath).catch(() => null);
-  if (!stat || !stat.isFile() || stat.size < 1024) {
-    throw new Error('ffmpeg produced an empty file.');
-  }
-  return { size: stat.size, audioUsed: Boolean(audioInput) };
-});
-
-/**
- * 逐帧渲染：一帧一张 PNG。窗口内容由主进程截（渲染层只负责把这一帧摆好），
+ * 逐帧渲染：一帧一张 JPEG。窗口内容由主进程截（渲染层只负责把这一帧摆好），
  * 因此画面与屏幕上完全一致，且每帧都是完整渲染——不是录屏，掉了就是掉了。
  */
+// 渲染录制的会话状态：帧目录只开一次，合成只认渲染层刚在保存对话框里选过的那个路径。
+let activePreciseFramesDir = null;
+let lastVideoExportPath = null;
+const framesRootDir = () => path.join(app.getPath('temp'), 'folia-precise-frames');
+const audioTempRootDir = () => path.join(app.getPath('temp'), 'folia-precise-export');
+
+/**
+ * 渲染录制要多少临时盘：一帧 JPEG(95) 约 0.2 字节/像素，再留 1.5 倍余量。
+ * 1080p 一首歌上万帧就是几个 GB，开渲前先问清楚，别把系统盘写满。
+ */
+const estimateFrameBytes = ({ width, height, frames }) => {
+  const safeFrames = Number(frames) > 0 ? Number(frames) : 1;
+  const pixels = (Number(width) || 1920) * (Number(height) || 1080);
+  return Math.ceil(safeFrames * Math.max(120 * 1024, pixels * 0.2) * 1.5);
+};
+
+ipcMain.handle('precise-video-export-ensure-space', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to check disk space.');
+  }
+  const requiredBytes = estimateFrameBytes(payload || {});
+  try {
+    const stats = await fsp.statfs(app.getPath('temp'));
+    const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+    return { ok: !Number.isFinite(freeBytes) || freeBytes > requiredBytes, requiredBytes, freeBytes: Number.isFinite(freeBytes) ? freeBytes : null };
+  } catch {
+    // 拿不到磁盘信息就别挡人：让 ffmpeg 阶段自己报错。
+    return { ok: true, requiredBytes, freeBytes: null };
+  }
+});
+
 ipcMain.handle('precise-video-export-frames-dir', async (event) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to open a frame directory.');
   }
-  const dir = path.join(app.getPath('temp'), 'folia-precise-frames', `${Date.now()}-${process.pid}`);
+  const dir = path.join(framesRootDir(), `${Date.now()}-${process.pid}`);
   await fsp.mkdir(dir, { recursive: true });
+  activePreciseFramesDir = dir;
   return { dir };
 });
 
@@ -8012,17 +8016,44 @@ ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
   if (!dir || !Number.isInteger(index) || index < 0) {
     throw new Error('precise-video-export-capture-frame: invalid payload.');
   }
+  // 只往本次导出自己开的目录里写，不接受渲染层给的任意路径。
+  if (!activePreciseFramesDir || path.resolve(dir) !== path.resolve(activePreciseFramesDir)) {
+    throw new Error('precise-video-export-capture-frame: unknown frame directory.');
+  }
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) throw new Error('precise-video-export-capture-frame: no window.');
+  if (win.isMinimized()) win.restore();
   let image = await win.webContents.capturePage();
+  if (image.isEmpty()) {
+    throw new Error('precise-video-export-capture-frame: the window produced an empty frame (minimized or occluded?).');
+  }
   const width = Number(payload?.width) || 0;
   const height = Number(payload?.height) || 0;
-  const size = image.getSize();
-  if (width > 0 && height > 0 && (size.width !== width || size.height !== height)) {
-    image = image.resize({ width, height, quality: 'best' });
+  if (width > 0 && height > 0) {
+    // capturePage 给的是视图的物理像素，DPR 取整会差几像素：先按目标宽高比居中裁掉，
+    // 再缩放到成片尺寸，避免被拉伸。
+    const size = image.getSize();
+    const targetAspect = width / height;
+    const sourceAspect = size.width / size.height;
+    if (Math.abs(sourceAspect - targetAspect) > 0.002) {
+      const cropWidth = sourceAspect > targetAspect ? Math.round(size.height * targetAspect) : size.width;
+      const cropHeight = sourceAspect > targetAspect ? size.height : Math.round(size.width / targetAspect);
+      image = image.crop({
+        x: Math.round((size.width - cropWidth) / 2),
+        y: Math.round((size.height - cropHeight) / 2),
+        width: Math.max(2, cropWidth),
+        height: Math.max(2, cropHeight),
+      });
+    }
+    const cropped = image.getSize();
+    if (cropped.width !== width || cropped.height !== height) {
+      image = image.resize({ width, height, quality: 'best' });
+    }
   }
-  const file = path.join(dir, `frame-${String(index).padStart(6, '0')}.png`);
-  await fsp.writeFile(file, image.toPNG());
+  // JPEG 而不是 PNG：1080p 一首歌要上万帧，PNG 一张 1–2 MB（十几 GB 临时盘），
+  // JPEG(95) 体积约十分之一、编码快一个数量级，过一遍 crf 18 的 H.264 之后肉眼看不出差别。
+  const file = path.join(dir, `frame-${String(index).padStart(6, '0')}.jpg`);
+  await fsp.writeFile(file, image.toJPEG(95));
   return { path: file, width: image.getSize().width, height: image.getSize().height };
 });
 
@@ -8034,19 +8065,60 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   if (!status.available || !status.path) {
     throw new Error('Full ffmpeg is not available.');
   }
+  const framesDir = typeof payload?.framesDir === 'string' ? payload.framesDir : '';
   const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : '';
-  if (!outputPath || !Array.isArray(payload?.args)) {
+  if (!framesDir || !outputPath) {
     throw new Error('precise-video-export-compose-frames: invalid payload.');
   }
-  await preciseVideoExport.runPreciseCompose({
-    ffmpegPath: status.path,
-    args: payload.args,
-  });
+  if (!activePreciseFramesDir || path.resolve(framesDir) !== path.resolve(activePreciseFramesDir)) {
+    throw new Error('precise-video-export-compose-frames: unknown frame directory.');
+  }
+  // 输出路径必须是本窗口刚在保存对话框里选的那一个。
+  if (!lastVideoExportPath || path.resolve(outputPath) !== path.resolve(lastVideoExportPath)) {
+    throw new Error('precise-video-export-compose-frames: unexpected output path.');
+  }
+  const audioInput = typeof payload?.audioInput === 'string' && payload.audioInput
+    && path.resolve(payload.audioInput).startsWith(path.resolve(audioTempRootDir()))
+    ? payload.audioInput
+    : null;
+  const frameOptions = {
+    framesDir,
+    audioInput,
+    outputPath,
+    fps: Number(payload?.fps) || 60,
+    width: Number(payload?.width) || 1920,
+    height: Number(payload?.height) || 1080,
+    durationSec: Number(payload?.durationSec) || 0,
+  };
+  let audioUsed = Boolean(audioInput);
+  try {
+    // 原始音轨直通：音质与音源逐位一致。
+    await preciseVideoExport.runPreciseCompose({
+      ffmpegPath: status.path,
+      args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioMode: audioInput ? 'copy' : 'none' }),
+    });
+  } catch (copyError) {
+    if (!audioInput) throw copyError;
+    // 容器不吃原始编码（flac/alac 之类）时转 320k AAC，再不行才放弃音轨。
+    try {
+      await preciseVideoExport.runPreciseCompose({
+        ffmpegPath: status.path,
+        args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioMode: 'aac' }),
+      });
+    } catch (aacError) {
+      audioUsed = false;
+      await preciseVideoExport.runPreciseCompose({
+        ffmpegPath: status.path,
+        args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioInput: null, audioMode: 'none' }),
+      });
+    }
+  }
   const stat = await fsp.stat(outputPath).catch(() => null);
   if (!stat || !stat.isFile() || stat.size < 1024) {
     throw new Error('ffmpeg produced an empty file.');
   }
-  return { size: stat.size };
+  if (audioInput) await fsp.rm(audioInput, { force: true }).catch(() => {});
+  return { size: stat.size, audioUsed };
 });
 
 ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
@@ -8054,10 +8126,22 @@ ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
     throw new Error('Untrusted renderer attempted to remove a frame directory.');
   }
   if (typeof dir !== 'string' || !dir) return false;
-  const root = path.join(app.getPath('temp'), 'folia-precise-frames');
   // 只删自己开在临时目录下的那一份。
-  if (!path.resolve(dir).startsWith(path.resolve(root))) return false;
+  if (!path.resolve(dir).startsWith(path.resolve(framesRootDir()))) return false;
   await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  if (activePreciseFramesDir && path.resolve(activePreciseFramesDir) === path.resolve(dir)) {
+    activePreciseFramesDir = null;
+  }
+  return true;
+});
+
+ipcMain.handle('precise-video-export-remove-audio-temp', async (event, audioPath) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to remove a temp audio file.');
+  }
+  if (typeof audioPath !== 'string' || !audioPath) return false;
+  if (!path.resolve(audioPath).startsWith(path.resolve(audioTempRootDir()))) return false;
+  await fsp.rm(audioPath, { force: true }).catch(() => {});
   return true;
 });
 

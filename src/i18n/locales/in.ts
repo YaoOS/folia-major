@@ -806,7 +806,7 @@ export default {
       "playback-replaygain-album": { "title": "ReplayGain: Mode Album", "description": "Terapkan penyesuaian ReplayGain album" },
       "playback-replaygain-auto": { "title": "ReplayGain: Penyeimbang pintar", "description": "Ukur kenyaringan setiap lagu dan kecilkan yang terlalu keras agar setara" },
       "playback-equalizer": { "title": "Efek audio", "description": "Buka equalizer dan rantai efek" },
-      "playback-record-video-precise": { "title": "Render video", "description": "Renders every frame offline at 60fps, then ffmpeg assembles it" },
+      "playback-record-video-precise": { "title": "Render video", "description": "Merender tiap frame secara offline pada 60fps, lalu ffmpeg menggabungkannya" },
       "playback-sound-preset-flat": { "title": "Suara: Netral", "description": "Bersihkan equalizer dan semua efek" },
       "playback-sound-preset-lofi": { "title": "Suara: Lo-Fi", "description": "Filter, crush, dan goyang dengan noise vinyl" },
       "playback-sound-preset-radio": { "title": "Suara: Radio", "description": "Nada siaran sempit, hampir mono" },
@@ -4423,6 +4423,10 @@ export default {
     "windowResizeFailed": "Gagal mengubah ukuran jendela pemutar ke resolusi ekspor.",
     "recordingCancelled": "Perekaman dibatalkan.",
     "recorderUnknownError": "Perekam mengalami kesalahan tidak dikenal.",
+    "preciseDone": "Render selesai: {{file}}",
+    "preciseDiskSpaceLow": "Ruang disk sementara tidak cukup untuk urutan frame render ini. Kosongkan sebagian atau pilih preset lebih rendah.",
+    "preciseAudioUnavailable": "Sumber audio asli tidak tersedia, jadi hasil render akan tanpa suara. Dibatalkan.",
+    "preciseCaptureHidden": "Jendela tidak terlihat (diminimalkan atau tertutup penuh), frame tidak bisa diambil. Dibatalkan.",
     "preciseFfmpegMissing": "ffmpeg versi lengkap tidak ditemukan (versi bawaan hanya untuk audio). Instal ffmpeg dan coba lagi, atau arahkan FOLIA_PRECISE_FFMPEG_PATH."
   },
   "player": {

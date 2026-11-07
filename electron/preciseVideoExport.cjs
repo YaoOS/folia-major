@@ -169,7 +169,65 @@ const resolvePreciseFfmpeg = async ({ envPath, extraCandidates = [] }) => {
   return { available: false, path: null };
 };
 
-/** 慢速视频 + 原始音源 → 1× 速 MP4。args 由渲染层的 planner 生成（同一套纯函数有单测）。 */
+/** 逐帧序列的码率档：CRF 18 为主，maxrate 只是给编码器的上限（4K 别放飞）。 */
+const resolveFrameSequenceBitrate = (width, height) => {
+  const pixels = (Number(width) || 1920) * (Number(height) || 1080);
+  if (pixels >= 3_600_000) return { maxrate: '50M', bufsize: '100M' };
+  if (pixels >= 1_900_000) return { maxrate: '28M', bufsize: '56M' };
+  return { maxrate: '14M', bufsize: '28M' };
+};
+
+/**
+ * 逐帧 PNG/JPEG 序列 → H.264 MP4。
+ * 参数在主进程拼，渲染层只给语义（目录、音源、时长、分辨率），不递裸 args。
+ * audioMode: 'copy' 原始音轨直通（逐位一致）→ 'aac' 转码兜底 → 'none' 无声成片。
+ */
+const buildFrameSequenceArgs = ({
+  framesDir,
+  audioInput,
+  outputPath,
+  fps = 60,
+  width = 1920,
+  height = 1080,
+  durationSec = 0,
+  audioMode = 'copy',
+}) => {
+  const pattern = path.join(framesDir, 'frame-%06d.jpg');
+  const safeFps = Number(fps) > 0 ? Number(fps) : 60;
+  const withAudio = Boolean(audioInput) && audioMode !== 'none';
+  const args = [
+    '-hide_banner', '-nostdin', '-y',
+    '-framerate', String(safeFps),
+    // 帧号从 0 开始：显式钉住，不依赖 image2 demuxer 的默认值。
+    '-start_number', '0',
+    '-i', pattern,
+  ];
+  if (withAudio) args.push('-i', audioInput);
+  const { maxrate, bufsize } = resolveFrameSequenceBitrate(width, height);
+  args.push(
+    '-c:v', 'libx264',
+    '-preset', 'medium',
+    '-crf', '18',
+    '-maxrate', maxrate,
+    '-bufsize', bufsize,
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    '-map', '0:v:0',
+  );
+  // 以成片时长为准：音轨比画面短时补静音而不是截断视频。
+  if (Number(durationSec) > 0) args.push('-t', Number(durationSec).toFixed(3));
+  if (withAudio) {
+    args.push('-map', '1:a:0?');
+    if (audioMode === 'aac') args.push('-c:a', 'aac', '-b:a', '320k');
+    else args.push('-c:a', 'copy');
+  } else {
+    args.push('-an');
+  }
+  args.push(outputPath);
+  return args;
+};
+
+/** 慢速视频 + 原始音源 → 1× 速 MP4（旧慢录管线留作兼容，新渲染走 buildFrameSequenceArgs）。 */
 const runPreciseCompose = ({ ffmpegPath, args, onStderr, signal }) => new Promise((resolve, reject) => {
   const child = spawn(ffmpegPath, args, { windowsHide: true });
   let stderrTail = '';
@@ -197,4 +255,4 @@ const runPreciseCompose = ({ ffmpegPath, args, onStderr, signal }) => new Promis
   if (signal?.aborted) abort();
 });
 
-module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild };
+module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild, buildFrameSequenceArgs };

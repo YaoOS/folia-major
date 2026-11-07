@@ -4423,6 +4423,10 @@ export default {
     "windowResizeFailed": "Failed to resize the player window to export resolution.",
     "recordingCancelled": "Recording cancelled.",
     "recorderUnknownError": "Recorder encountered an unknown error.",
+    "preciseDone": "Render finished: {{file}}",
+    "preciseDiskSpaceLow": "Not enough free space on the temp drive for this render's frame sequence. Free some space or pick a lower preset.",
+    "preciseAudioUnavailable": "The original audio source is unavailable, so the render would be silent. Aborted.",
+    "preciseCaptureHidden": "The window is not visible (minimized or fully occluded), so frames cannot be captured. Aborted.",
     "preciseFfmpegMissing": "Full ffmpeg not found (the bundled build is audio-only). Install ffmpeg and retry, or point FOLIA_PRECISE_FFMPEG_PATH at it.",
   },
   "player": {

@@ -1,6 +1,6 @@
 // src/hooks/usePreciseVideoExport.ts
 // 「渲染录制」：离线逐帧渲染。播放保持暂停，按 60fps 一步步推进 audio.currentTime、写入该时刻
-// 的离线频谱（与实时 AnalyserNode 同参数预计算），等这一帧渲染并提交后，由主进程把它截成 PNG；
+// 的离线频谱（与实时 AnalyserNode 同参数预计算），等这一帧渲染并提交后，由主进程把它截成 JPEG；
 // 结束后完整版 ffmpeg 按 60fps 把帧序列编码成 H.264 并拼上原始音源。
 // 慢（一帧几十到几百毫秒），但每一帧都是完整渲染的整帧——不经过录屏，掉帧无从发生；
 // 音频与原始音源逐位一致。
@@ -20,13 +20,10 @@ import {
     waitForExportViewport,
 } from '../services/electronVideoExport';
 import { createEscapeTapCounter } from '../utils/escapeTapCounter';
-import {
-    buildFrameSequenceFfmpegArgs,
-    buildPreciseExportPlan,
-    resolvePreciseVideoBitrate,
-} from '../services/preciseVideoExportPlanner';
+import { buildPreciseExportPlan } from '../services/preciseVideoExportPlanner';
 import { OfflineAudioSpectrum } from '../services/offlineAudioSpectrum';
 import { audioBands, audioPower, currentTime, lyricCurrentTime } from '../stores/motionSignals';
+import { setStatusMessage } from '../stores/useStatusMessageStore';
 
 const COUNTDOWN_SECONDS = 3;
 const ESCAPE_TAPS_TO_EXIT = 3;
@@ -95,7 +92,13 @@ export const usePreciseVideoExport = ({
 
     const startPreciseExport = useCallback(async (preset: VideoExportPreset) => {
         const electron = window.electron;
-        if (!isElectronWindow || runningRef.current || !electron?.composePreciseVideoExport) {
+        if (
+            !isElectronWindow
+            || runningRef.current
+            || !electron?.openPreciseExportFramesDir
+            || !electron?.capturePreciseExportFrame
+            || !electron?.composePreciseExportFrames
+        ) {
             return;
         }
 
@@ -122,17 +125,41 @@ export const usePreciseVideoExport = ({
         }
         const outputPath = saveResult.filePath.endsWith('.mp4') ? saveResult.filePath : `${saveResult.filePath}.mp4`;
 
-        // 逐帧渲染：一帧一张 PNG 落盘，结束后由完整版 ffmpeg 按固定帧率编码。
+        // 帧序列按张落盘：上万帧的 1080p 能吃掉几个 GB，先问主进程临时盘够不够。
+        const space = await electron.ensurePreciseExportSpace({
+            width: preset.width,
+            height: preset.height,
+            frames: plan.totalFrames,
+        }).catch(() => null);
+        if (space && !space.ok) {
+            setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.preciseDiskSpaceLow') });
+            return;
+        }
+
+        // 逐帧渲染：一帧一张 JPEG 落盘，结束后由完整版 ffmpeg 按固定帧率编码。
         // 慢是慢，但每帧都是渲染完的整帧——不经过录屏，掉帧无从发生。
         const framesSession = await electron.openPreciseExportFramesDir();
         const framesDir = framesSession.dir;
         framesDirRef.current = framesDir;
         let removeCursorGuard: (() => void) | null = null;
-        let progressIntervalId: number | null = null;
-        let endedListener: (() => void) | null = null;
         let escapeExitListener: ((event: KeyboardEvent) => void) | null = null;
         let clickThroughBeforeRecording: boolean | null = null;
         let audioTempPath: string | null = null;
+        let uiRestored = false;
+        // 渲染结束（或取消）就立刻把界面还给用户：合成可能要跑几分钟，不能一直锁着。
+        const restoreUi = () => {
+            if (uiRestored) return;
+            uiRestored = true;
+            if (escapeExitListener) {
+                window.removeEventListener('keydown', escapeExitListener, true);
+            }
+            setIsPlayerChromeHidden(false);
+            setIsVideoExportRecording(false);
+            removeCursorGuard?.();
+            if (clickThroughBeforeRecording === false) {
+                void electron?.setMainWindowClickThroughEnabled(false).catch(() => {});
+            }
+        };
         const previousPlaybackRate = audioElement.playbackRate;
         const wasPaused = audioElement.paused;
         const previousTime = audioElement.currentTime;
@@ -167,7 +194,7 @@ export const usePreciseVideoExport = ({
                     return;
                 }
                 if (escapeCounter.tap()) {
-                    stopActiveExport(false);
+                    stopActiveExport(true);
                 }
             };
             window.addEventListener('keydown', escapeExitListener, true);
@@ -192,23 +219,25 @@ export const usePreciseVideoExport = ({
             }
             // ---- 离线频谱：可视化器的音频响应在逐帧步进时也用真实数据 ----
             // 用原始音源解码出的 WAV 预计算每个时间点的频谱（与实时 AnalyserNode 同参数）。
+            // 拿不到原始音源就没有音轨、可视化器也不会动——与其悄悄出一部哑片，不如当场报错。
             let spectrum: OfflineAudioSpectrum | null = null;
-            const audioBytesEarly = await fetchAudioBytes(audioElement).catch(() => null);
-            if (audioBytesEarly && audioBytesEarly.byteLength > 0) {
-                const audioTemp = await electron.writePreciseExportAudioTemp(`audio-${Date.now()}.bin`, audioBytesEarly);
-                audioTempPath = audioTemp.path;
-                const wav = await electron.decodePreciseExportAudioWav(audioTempPath).catch(() => null);
-                if (wav) {
-                    // 44 字节 WAV 头 → 16bit 单声道样本。
-                    const sampleCount = Math.floor((wav.byteLength - 44) / 2);
-                    if (sampleCount > 0) {
-                        const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
-                        const samples = new Float32Array(sampleCount);
-                        for (let i = 0; i < sampleCount; i += 1) {
-                            samples[i] = view.getInt16(44 + i * 2, true) / 32768;
-                        }
-                        spectrum = new OfflineAudioSpectrum(samples, { sampleRate: 44100 });
+            const audioBytes = await fetchAudioBytes(audioElement).catch(() => null);
+            if (!audioBytes || audioBytes.byteLength === 0) {
+                throw new Error(t('export.preciseAudioUnavailable'));
+            }
+            const audioTemp = await electron.writePreciseExportAudioTemp(`audio-${Date.now()}.bin`, audioBytes);
+            audioTempPath = audioTemp.path;
+            const wav = await electron.decodePreciseExportAudioWav(audioTempPath).catch(() => null);
+            if (wav) {
+                // 44 字节 WAV 头 → 16bit 单声道样本。
+                const sampleCount = Math.floor((wav.byteLength - 44) / 2);
+                if (sampleCount > 0) {
+                    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+                    const samples = new Float32Array(sampleCount);
+                    for (let i = 0; i < sampleCount; i += 1) {
+                        samples[i] = view.getInt16(44 + i * 2, true) / 32768;
                     }
+                    spectrum = new OfflineAudioSpectrum(samples, { sampleRate: 44100 });
                 }
             }
 
@@ -223,9 +252,8 @@ export const usePreciseVideoExport = ({
             // ---- 逐帧渲染：每一帧不限时，渲染稳了才截图 ----
             // 可视化器跟 audio.currentTime / audioBands 对齐：每帧步进 currentTime、写入该时刻
             // 的离线频谱，等三个 rAF（等 Pixi 把这一帧画完且合成器提交），再让主进程把这一帧
-            // 截成 PNG。录出来的每一帧都是完整渲染的整帧。音频保持静音暂停——播放根本没在跑。
+            // 截成 JPEG。录出来的每一帧都是完整渲染的整帧。音频保持静音暂停——播放根本没在跑。
             audioElement.muted = true;
-            const FRAME_STEP_MS = 1000 / plan.fps;
             const totalFrames = plan.totalFrames;
             const writeSpectrumAt = (timeSec: number) => {
                 const frame = spectrum?.at(timeSec);
@@ -256,14 +284,23 @@ export const usePreciseVideoExport = ({
                 audioBands.treble.set(process(treble, 2));
             };
 
+            // 等 3 个 rAF（Pixi 画完 + 合成器提交），但 rAF 在窗口不可见时会停摆，
+            // 所以卡 2 秒就放行；窗口不可见时 capturePage 只会拿到空图，那才真的该停。
             const settleFrames = () => new Promise<void>(resolve => {
+                let settled = false;
+                const done = () => {
+                    if (settled) return;
+                    settled = true;
+                    resolve();
+                };
                 let remaining = 3;
                 const tick = () => {
                     remaining -= 1;
-                    if (remaining <= 0) resolve();
+                    if (remaining <= 0) done();
                     else requestAnimationFrame(tick);
                 };
                 requestAnimationFrame(tick);
+                window.setTimeout(done, 2000);
             });
 
             setExportState(prev => ({ ...prev, status: 'recording', countdown: null }));
@@ -274,6 +311,9 @@ export const usePreciseVideoExport = ({
                 audioElement.currentTime = frameTimeSec;
                 currentTime.set(frameTimeSec);
                 lyricCurrentTime.set(frameTimeSec);
+                if (document.visibilityState !== 'visible') {
+                    throw new Error(t('export.preciseCaptureHidden'));
+                }
                 await settleFrames();
                 if (!cancelRequestedRef.current) {
                     // 主进程截图：这一刻窗口表面就是这一帧的完整渲染结果。
@@ -292,36 +332,24 @@ export const usePreciseVideoExport = ({
                     }));
                 }
             }
-            if (progressIntervalId !== null) {
-                window.clearInterval(progressIntervalId);
-                progressIntervalId = null;
-            }
             if (cancelRequestedRef.current) {
                 setExportState(idleVideoExportState());
                 return;
             }
 
             // ---- 合成阶段：帧序列按 60fps 编码，再拼上原始音轨 ----
+            // 界面先还回去（点击穿透、chrome、光标都恢复），合成在后台跑，用户能看见进度条。
+            restoreUi();
             setExportState(prev => ({ ...prev, status: 'finalizing', progress: 1 }));
-            const framesPattern = `${framesDir}/frame-%06d.png`;
-            const args = buildFrameSequenceFfmpegArgs({
-                framesPattern,
+            // 主进程负责拼 ffmpeg 参数（copy → aac → 无声三级兜底），这里只给语义。
+            await electron.composePreciseExportFrames({
+                framesDir,
                 audioInput: audioTempPath,
                 outputPath,
                 fps: plan.fps,
-                videoBitrate: resolvePreciseVideoBitrate(preset),
-            });
-            // 原始音源 copy 进 mp4 失败（少见容器）时退回无声成片。
-            await electron.composePreciseExportFrames({ outputPath, args }).catch(async error => {
-                if (!audioTempPath) throw error;
-                const fallbackArgs = buildFrameSequenceFfmpegArgs({
-                    framesPattern,
-                    audioInput: null,
-                    outputPath,
-                    fps: plan.fps,
-                    videoBitrate: resolvePreciseVideoBitrate(preset),
-                });
-                await electron.composePreciseExportFrames({ outputPath, args: fallbackArgs });
+                width: preset.width,
+                height: preset.height,
+                durationSec: plan.durationSec,
             });
             await electron.removePreciseExportFramesDir(framesDir).catch(() => {});
 
@@ -335,6 +363,9 @@ export const usePreciseVideoExport = ({
                 filePath: outputPath,
                 error: null,
             });
+            // 成片路径只在这条 toast 里露一次：录完不问一句，用户不知道文件去了哪儿。
+            const fileName = outputPath.split(/[\\/]/).pop() || outputPath;
+            setStatusMessage({ type: 'success', text: t('export.preciseDone', { file: fileName }), durationMs: 8000 });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             setExportState({
@@ -343,16 +374,12 @@ export const usePreciseVideoExport = ({
                 presetId: preset.id,
                 error: cancelRequestedRef.current ? null : message,
             });
+            // 渲染会自己锁掉界面，失败原因只能靠 toast 说，否则用户只看到界面恢复了却什么都没有。
+            if (!cancelRequestedRef.current) {
+                setStatusMessage({ type: 'error', text: message, durationMs: 10000 });
+            }
         } finally {
-            if (progressIntervalId !== null) {
-                window.clearInterval(progressIntervalId);
-            }
-            if (endedListener) {
-                audioElement.removeEventListener('ended', endedListener);
-            }
-            if (escapeExitListener) {
-                window.removeEventListener('keydown', escapeExitListener, true);
-            }
+            restoreUi();
             audioElement.playbackRate = previousPlaybackRate;
             audioElement.muted = false;
             audioElement.loop = previousLoop;
@@ -361,15 +388,13 @@ export const usePreciseVideoExport = ({
                 audioElement.currentTime = previousTime;
                 currentTime.set(previousTime);
             }
-            setIsPlayerChromeHidden(false);
-            setIsVideoExportRecording(false);
-            removeCursorGuard?.();
             if (framesDirRef.current) {
                 void electron?.removePreciseExportFramesDir(framesDirRef.current).catch(() => {});
                 framesDirRef.current = null;
             }
-            if (clickThroughBeforeRecording === false) {
-                void electron?.setMainWindowClickThroughEnabled(false).catch(() => {});
+            if (audioTempPath) {
+                void electron?.removePreciseExportAudioTemp(audioTempPath).catch(() => {});
+                audioTempPath = null;
             }
             void electron?.restoreVideoExportWindow();
             runningRef.current = false;
