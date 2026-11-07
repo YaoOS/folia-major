@@ -1,6 +1,6 @@
 // electron/preciseVideoExport.cjs
 // 「精确录制」的主进程侧：探测完整版 ffmpeg、给渲染层提供可执行文件路径、
-// 把慢速采集的视频与原始音源合成为 1× 速 H.264 MP4。
+// 把逐帧渲染出来的 JPEG 序列与原始音源合成为 60fps H.264 MP4。
 //
 // 应用自带的 ffmpeg 是音频裁剪版（BUILD-INFO：--disable-muxers 只留 flac/wav/null），
 // 编不了视频；所以这里按 mod 导出同款优先级找完整版（env > 仓库/资源目录 > 常见安装位 >

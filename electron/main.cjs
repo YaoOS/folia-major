@@ -6912,6 +6912,22 @@ ipcMain.handle('reset-cache-directory', () => {
 
 // What earlier versions downloaded, gone from this machine: up to 330MB nothing reads now. Once per
 // launch, off the startup path; a file that will not go (in use, read-only) is tried again next time.
+// 上次进程被硬杀/断电时留下的帧序列与音频临时文件没人删：开机扫一遍，超过 12 小时的孤儿清掉。
+// 只删两个我们自己开的根目录下的条目，且按修改时间判断，不会碰正在跑的东西。
+app.whenReady().then(() => setTimeout(() => {
+  const sweepRoots = [framesRootDir(), audioTempRootDir()];
+  const cutoff = Date.now() - 12 * 60 * 60 * 1000;
+  void Promise.all(sweepRoots.map(async (root) => {
+    const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
+    await Promise.all(entries.map(async (entry) => {
+      const target = path.join(root, entry.name);
+      const stats = await fsp.stat(target).catch(() => null);
+      if (!stats || stats.mtimeMs > cutoff) return;
+      await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+    }));
+  }));
+}, 12000));
+
 app.whenReady().then(() => setTimeout(() => {
   removeDownloadedLeftovers(getDownloadedModelsDirectory())
     .then(({ removed, bytes }) => {
@@ -7969,8 +7985,32 @@ ipcMain.handle('precise-video-export-ffmpeg-status', async (event, refresh) => {
 // 渲染录制的会话状态：帧目录只开一次，合成只认渲染层刚在保存对话框里选过的那个路径。
 let activePreciseFramesDir = null;
 let lastVideoExportPath = null;
+/** 正在跑的合成：Esc 想停的时候要能一刀砍掉，否则 4K 编码能把人锁十几分钟。 */
+let activeComposeController = null;
+/** 合成还没建起 controller 就收到了取消：建起来那一刻立刻 abort，别让它白跑。 */
+let pendingComposeCancel = false;
 const framesRootDir = () => path.join(app.getPath('temp'), 'folia-precise-frames');
 const audioTempRootDir = () => path.join(app.getPath('temp'), 'folia-precise-export');
+/** Windows 路径不分大小写，逐字比较会把同一个目录判成两个。 */
+const samePath = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const normalize = value => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+};
+/** candidate 是否真的落在 root 里面：relative 判法挡得住 `..`、前缀撞名和绝对路径。 */
+const isInsideDir = (candidate, root) => {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+};
+/** 容器/编码不兼容（flac 进 mp4 这类）才算音轨问题，其它错误不该被降级掩盖。 */
+const isAudioMuxFailure = (error) => {
+  const text = `${error?.message || ''}`.toLowerCase();
+  return /codec|container|muxer|not currently supported|incompatible|tag not|not allowed in|incorrect codec/.test(text);
+};
 
 /**
  * 渲染录制要多少临时盘：一帧 JPEG(95) 约 0.2 字节/像素，再留 1.5 倍余量。
@@ -7979,7 +8019,8 @@ const audioTempRootDir = () => path.join(app.getPath('temp'), 'folia-precise-exp
 const estimateFrameBytes = ({ width, height, frames }) => {
   const safeFrames = Number(frames) > 0 ? Number(frames) : 1;
   const pixels = (Number(width) || 1920) * (Number(height) || 1080);
-  return Math.ceil(safeFrames * Math.max(120 * 1024, pixels * 0.2) * 1.5);
+  // 实测 1080p 单帧 JPEG（质量 95）约 580 KB ≈ 0.28 B/px，按 0.35 留一成余量。
+  return Math.ceil(safeFrames * Math.max(120 * 1024, pixels * 0.35) * 1.2);
 };
 
 ipcMain.handle('precise-video-export-ensure-space', async (event, payload) => {
@@ -8017,12 +8058,17 @@ ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
     throw new Error('precise-video-export-capture-frame: invalid payload.');
   }
   // 只往本次导出自己开的目录里写，不接受渲染层给的任意路径。
-  if (!activePreciseFramesDir || path.resolve(dir) !== path.resolve(activePreciseFramesDir)) {
+  if (!activePreciseFramesDir || !samePath(dir, activePreciseFramesDir)) {
     throw new Error('precise-video-export-capture-frame: unknown frame directory.');
   }
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) throw new Error('precise-video-export-capture-frame: no window.');
   if (win.isMinimized()) win.restore();
+  if (win.isMinimized() || !win.isVisible()) {
+    // 刚 restore 的那一帧还没画出来，等一拍再截，免得拿到空图或上一帧。
+    win.showInactive();
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
   let image = await win.webContents.capturePage();
   if (image.isEmpty()) {
     throw new Error('precise-video-export-capture-frame: the window produced an empty frame (minimized or occluded?).');
@@ -8070,17 +8116,15 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   if (!framesDir || !outputPath) {
     throw new Error('precise-video-export-compose-frames: invalid payload.');
   }
-  if (!activePreciseFramesDir || path.resolve(framesDir) !== path.resolve(activePreciseFramesDir)) {
+  if (!activePreciseFramesDir || !samePath(framesDir, activePreciseFramesDir)) {
     throw new Error('precise-video-export-compose-frames: unknown frame directory.');
   }
   // 输出路径必须是本窗口刚在保存对话框里选的那一个。
-  if (!lastVideoExportPath || path.resolve(outputPath) !== path.resolve(lastVideoExportPath)) {
+  if (!lastVideoExportPath || !samePath(outputPath, lastVideoExportPath)) {
     throw new Error('precise-video-export-compose-frames: unexpected output path.');
   }
-  const audioInput = typeof payload?.audioInput === 'string' && payload.audioInput
-    && path.resolve(payload.audioInput).startsWith(path.resolve(audioTempRootDir()))
-    ? payload.audioInput
-    : null;
+  // 音源只能是本进程写进临时目录的那一份：前缀比较会被 `...-x\` 这种同胞目录骗过。
+  const audioInput = isInsideDir(payload?.audioInput, audioTempRootDir()) ? payload.audioInput : null;
   const frameOptions = {
     framesDir,
     audioInput,
@@ -8091,34 +8135,83 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
     durationSec: Number(payload?.durationSec) || 0,
   };
   let audioUsed = Boolean(audioInput);
+  const controller = new AbortController();
+  activeComposeController = controller;
+  if (pendingComposeCancel) {
+    pendingComposeCancel = false;
+    controller.abort();
+  }
+  const composeOnce = (options) => preciseVideoExport.runPreciseCompose({
+    ffmpegPath: status.path,
+    args: preciseVideoExport.buildFrameSequenceArgs(options),
+    signal: controller.signal,
+  });
   try {
-    // 原始音轨直通：音质与音源逐位一致。
-    await preciseVideoExport.runPreciseCompose({
-      ffmpegPath: status.path,
-      args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioMode: audioInput ? 'copy' : 'none' }),
-    });
-  } catch (copyError) {
-    if (!audioInput) throw copyError;
-    // 容器不吃原始编码（flac/alac 之类）时转 320k AAC，再不行才放弃音轨。
     try {
-      await preciseVideoExport.runPreciseCompose({
-        ffmpegPath: status.path,
-        args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioMode: 'aac' }),
-      });
-    } catch (aacError) {
-      audioUsed = false;
-      await preciseVideoExport.runPreciseCompose({
-        ffmpegPath: status.path,
-        args: preciseVideoExport.buildFrameSequenceArgs({ ...frameOptions, audioInput: null, audioMode: 'none' }),
-      });
+      // 原始音轨直通：音质与音源逐位一致。
+      await composeOnce({ ...frameOptions, audioMode: audioInput ? 'copy' : 'none' });
+    } catch (copyError) {
+      if (!audioInput || controller.signal.aborted) throw copyError;
+      // 只有「容器不吃这个编码」（flac/alac 进 mp4）才值得降级；帧缺失、磁盘满这类
+      // 错误降级也救不回来，只会把真正的原因吞掉。
+      if (!isAudioMuxFailure(copyError)) throw copyError;
+      try {
+        // 转 320k AAC 兜底。
+        await composeOnce({ ...frameOptions, audioMode: 'aac' });
+      } catch (aacError) {
+        if (controller.signal.aborted) throw aacError;
+        if (!isAudioMuxFailure(aacError)) throw aacError;
+        audioUsed = false;
+        await composeOnce({ ...frameOptions, audioInput: null, audioMode: 'none' });
+      }
     }
+  } catch (error) {
+    // 失败（含被取消）就把半成品删掉：留一个播不了的 mp4 比没有更糟。
+    activeComposeController = null;
+    await fsp.rm(outputPath, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    activeComposeController = null;
+    pendingComposeCancel = false;
   }
   const stat = await fsp.stat(outputPath).catch(() => null);
   if (!stat || !stat.isFile() || stat.size < 1024) {
+    await fsp.rm(outputPath, { force: true }).catch(() => {});
     throw new Error('ffmpeg produced an empty file.');
   }
   if (audioInput) await fsp.rm(audioInput, { force: true }).catch(() => {});
   return { size: stat.size, audioUsed };
+});
+
+ipcMain.handle('precise-video-export-cancel-compose', async (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to cancel a compose.');
+  }
+  if (activeComposeController) {
+    activeComposeController.abort();
+    return true;
+  }
+  // 渲染端刚进 finalizing、controller 还没建起来：记下来，建起来就 abort，
+  // 否则这几百毫秒里的取消会石沉大海，最后还报「成功」。
+  pendingComposeCancel = true;
+  return true;
+});
+
+// 任务栏进度条：渲染期间界面是隐藏 chrome + 点击穿透的，屏幕上放不下任何提示，
+// 但任务栏上的进度是窗口外面的东西，不会被截进成片。
+ipcMain.handle('precise-video-export-progress', async (event, value) => {
+  if (!isTrustedMainWindowContents(event.sender)) return false;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return false;
+  const numeric = Number(value);
+  // 2 是 Electron 的「不确定进度」，不能被夹成 1——那在任务栏上就是满格绿色，
+  // 等于告诉用户已经完成了。倒计时与 ffmpeg 合成这两段都靠它。
+  if (numeric === 2) {
+    win.setProgressBar(2);
+    return true;
+  }
+  win.setProgressBar(Number.isFinite(numeric) ? Math.min(1, Math.max(-1, numeric)) : -1);
+  return true;
 });
 
 ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
@@ -8127,9 +8220,9 @@ ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
   }
   if (typeof dir !== 'string' || !dir) return false;
   // 只删自己开在临时目录下的那一份。
-  if (!path.resolve(dir).startsWith(path.resolve(framesRootDir()))) return false;
+  if (!isInsideDir(dir, framesRootDir())) return false;
   await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-  if (activePreciseFramesDir && path.resolve(activePreciseFramesDir) === path.resolve(dir)) {
+  if (activePreciseFramesDir && samePath(activePreciseFramesDir, dir)) {
     activePreciseFramesDir = null;
   }
   return true;
@@ -8140,7 +8233,7 @@ ipcMain.handle('precise-video-export-remove-audio-temp', async (event, audioPath
     throw new Error('Untrusted renderer attempted to remove a temp audio file.');
   }
   if (typeof audioPath !== 'string' || !audioPath) return false;
-  if (!path.resolve(audioPath).startsWith(path.resolve(audioTempRootDir()))) return false;
+  if (!isInsideDir(audioPath, audioTempRootDir())) return false;
   await fsp.rm(audioPath, { force: true }).catch(() => {});
   return true;
 });
@@ -8168,15 +8261,26 @@ ipcMain.handle('precise-video-export-decode-audio-wav', async (event, audioPath)
   if (!status.available || !status.path) {
     throw new Error('Full ffmpeg is not available.');
   }
-  const tempDir = path.join(app.getPath('temp'), 'folia-precise-export');
+  // 只解码本进程刚写下的音源临时文件，不接受任意本地路径（那是任意文件读取）。
+  if (!isInsideDir(audioPath, audioTempRootDir())) {
+    throw new Error('precise-video-export-decode-audio-wav: audio file is outside the temp directory.');
+  }
+  const tempDir = audioTempRootDir();
   await fsp.mkdir(tempDir, { recursive: true });
   const outPath = path.join(tempDir, `decoded-${Date.now()}.wav`);
-  await preciseVideoExport.runPreciseCompose({
-    ffmpegPath: status.path,
-    args: ['-hide_banner', '-nostdin', '-y', '-i', audioPath, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', '-f', 'wav', outPath],
-  });
-  const bytes = await fsp.readFile(outPath);
-  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try {
+    await preciseVideoExport.runPreciseCompose({
+      ffmpegPath: status.path,
+      args: ['-hide_banner', '-nostdin', '-y', '-i', audioPath, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', '-f', 'wav', outPath],
+    });
+    // 解码产物只在这一次调用里有意义：读进内存就删，别每次渲染往临时目录留十几 MB。
+    const bytes = await fsp.readFile(outPath);
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  } finally {
+    // ffmpeg 失败、readFile 报错（EBUSY/大文件）都要删：这条路径以前会把几十 MB 的 wav
+    // 永远留在临时目录里，而没有任何清理会扫到这个根目录。
+    await fsp.rm(outPath, { force: true }).catch(() => {});
+  }
 });
 
 ipcMain.handle('debug-get-rendered-fonts', async (event, selector) => {

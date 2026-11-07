@@ -88,47 +88,83 @@ export class OfflineAudioSpectrum {
 
     private readonly timesSec: number[] = [];
 
+    private readonly samples: Float32Array;
+
+    private readonly fftSize: number;
+
     private readonly sampleRate: number;
 
     private readonly smoothing: number;
 
     private readonly stepSec: number;
 
+    private readonly reference: number;
+
+    private previous: Uint8Array;
+
     constructor(samples: Float32Array, options: OfflineSpectrumOptions) {
         const fftSize = options.fftSize ?? 2048;
+        this.samples = samples;
+        this.fftSize = fftSize;
         this.sampleRate = options.sampleRate;
         this.smoothing = options.smoothing ?? 0.6;
         this.stepSec = fftSize / this.sampleRate / 2; // 50% 重叠的帧距，比逐帧密又不至于太稀
-        const reference = Math.max(1e-6, Math.max(...samples.slice(0, Math.min(samples.length, this.sampleRate * 30))) / 2);
-        let previous = new Uint8Array(fftSize / 2);
-        for (let start = 0; start + fftSize <= samples.length; start += fftSize / 2) {
-            const windowSamples = samples.subarray(start, start + fftSize);
+        this.previous = new Uint8Array(fftSize / 2);
+        // 逐个比而不是 Math.max(...slice)：一千万样本展开成实参会直接把调用栈打爆
+        // （V8 大约 12 万实参就 RangeError），而这里要扫的正是整首歌的前 30 秒。
+        const scanLength = Math.min(samples.length, Math.floor(this.sampleRate * 30));
+        let peak = 0;
+        for (let i = 0; i < scanLength; i += 1) {
+            const magnitude = Math.abs(samples[i]);
+            if (magnitude > peak) peak = magnitude;
+        }
+        this.reference = Math.max(1e-6, peak / 2);
+    }
+
+    get frameCount() {
+        // 算术算，不靠已经算过多少帧：惰性计算的进度不该改变「这首歌有多少帧」。
+        if (this.samples.length < this.fftSize) return 0;
+        return Math.floor((this.samples.length - this.fftSize) / (this.fftSize / 2)) + 1;
+    }
+
+    /**
+     * 惰性逐帧计算到 index（含）。
+     * 渲染是按时间单调推进的，所以每次只补算一帧：一首歌一万帧的 FFT 摊到一万个渲染帧里，
+     * 不会在倒计时那一下卡住主线程几百毫秒。平滑依赖上一帧，而补算顺序与全量预算完全一致。
+     */
+    private computeUpTo(index: number) {
+        const lastIndex = this.frameCount - 1;
+        const target = Math.min(index, lastIndex);
+        while (this.frames.length <= target) {
+            const start = this.frames.length * (this.fftSize / 2);
+            const windowSamples = this.samples.subarray(start, start + this.fftSize);
             const magnitudes = computeMagnitudeSpectrum(windowSamples);
             const raw = new Uint8Array(magnitudes.length);
             for (let i = 0; i < magnitudes.length; i += 1) {
-                raw[i] = magnitudeToByte(magnitudes[i], reference);
+                raw[i] = magnitudeToByte(magnitudes[i], this.reference);
             }
             // 与 AnalyserNode 相同的指数平滑：smoothed = s*prev + (1-s)*raw。
             const smoothed = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i += 1) {
-                smoothed[i] = Math.round(this.smoothing * previous[i] + (1 - this.smoothing) * raw[i]);
+                smoothed[i] = Math.round(this.smoothing * this.previous[i] + (1 - this.smoothing) * raw[i]);
             }
-            previous = smoothed;
+            this.previous = smoothed;
             this.frames.push(smoothed);
             this.timesSec.push(start / this.sampleRate);
         }
     }
 
-    get frameCount() {
-        return this.frames.length;
-    }
-
     /** 离时间点最近的一帧（时间超出末尾时给最后一帧，前奏前给第一帧）。 */
     at(timeSec: number): OfflineSpectrumFrame | null {
-        if (this.frames.length === 0) return null;
-        const clamped = Math.min(Math.max(timeSec, 0), this.timesSec[this.timesSec.length - 1]);
-        // timesSec 均匀，直接索引。
-        const index = Math.min(this.frames.length - 1, Math.max(0, Math.round(clamped / this.stepSec)));
+        const lastIndex = this.frameCount - 1;
+        if (lastIndex < 0) return null;
+        const clamped = Math.min(Math.max(timeSec, 0), this.timesSecLast());
+        const index = Math.min(lastIndex, Math.max(0, Math.round(clamped / this.stepSec)));
+        this.computeUpTo(index);
         return this.frames[index];
+    }
+
+    private timesSecLast() {
+        return (this.frameCount - 1) * this.stepSec;
     }
 }

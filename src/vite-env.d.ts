@@ -296,7 +296,7 @@ declare global {
 
   type ElectronVideoExportStartMode = 'from-start' | 'current';
 
-  /** 精确录制（慢速采集 + ffmpeg 合成）：完整版 ffmpeg 是否可用。 */
+  /** 渲染录制（逐帧渲染 + ffmpeg 合成）：完整版 ffmpeg 是否可用。 */
   interface ElectronPreciseFfmpegStatus {
     available: boolean;
     path: string | null;
@@ -1137,6 +1137,10 @@ declare global {
       }) => Promise<{ size: number; audioUsed: boolean }>;
       removePreciseExportFramesDir: (dir: string) => Promise<boolean>;
       removePreciseExportAudioTemp: (audioPath: string) => Promise<boolean>;
+      /** 合成阶段也能停：Esc 三连按会走到这里，主进程 abort 掉 ffmpeg。 */
+      cancelPreciseCompose: () => Promise<boolean>;
+      /** 任务栏进度（0..1，2 为不确定）；渲染时屏幕上是空的，进度只能落在窗口外面。 */
+      reportPreciseExportProgress: (value: number) => Promise<boolean>;
       getStageStatus: () => Promise<StageStatus>;
       setStageEnabled: (enabled: boolean) => Promise<StageStatus>;
       regenerateStageToken: () => Promise<StageStatus>;

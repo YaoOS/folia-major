@@ -327,6 +327,8 @@ contextBridge.exposeInMainWorld('electron', {
     composePreciseExportFrames: (payload) => ipcRenderer.invoke('precise-video-export-compose-frames', payload),
     removePreciseExportFramesDir: (dir) => ipcRenderer.invoke('precise-video-export-remove-frames', dir),
     removePreciseExportAudioTemp: (audioPath) => ipcRenderer.invoke('precise-video-export-remove-audio-temp', audioPath),
+    cancelPreciseCompose: () => ipcRenderer.invoke('precise-video-export-cancel-compose'),
+    reportPreciseExportProgress: (value) => ipcRenderer.invoke('precise-video-export-progress', value),
     getStageStatus: () => ipcRenderer.invoke('stage-get-status'),
     setStageEnabled: (enabled) => ipcRenderer.invoke('stage-set-enabled', enabled),
     regenerateStageToken: () => ipcRenderer.invoke('stage-regenerate-token'),

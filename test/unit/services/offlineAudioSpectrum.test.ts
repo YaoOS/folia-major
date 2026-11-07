@@ -28,6 +28,29 @@ describe('computeMagnitudeSpectrum', () => {
 });
 
 describe('OfflineAudioSpectrum', () => {
+    it('builds a full song without blowing the call stack', () => {
+        // 回归：参考峰值曾经用 Math.max(...samples.slice(...))，10 秒样本就超出 V8 实参上限
+        // （RangeError: Maximum call stack size exceeded），任何超过约 2.7 秒的歌都渲不出来。
+        const sampleRate = 44100;
+        const seconds = 10;
+        const samples = new Float32Array(sampleRate * seconds);
+        for (let i = 0; i < samples.length; i += 1) {
+            samples[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.8;
+        }
+
+        const spectrum = new OfflineAudioSpectrum(samples, { sampleRate });
+        const frame = spectrum.at(5);
+
+        expect(frame).not.toBeNull();
+        // 440Hz / 21.5Hz ≈ bin 20：能量仍应落在这附近，说明参考峰值没被算坏。
+        let peakBin = 0;
+        for (let i = 1; i < (frame?.length ?? 0); i += 1) {
+            if ((frame?.[i] ?? 0) > (frame?.[peakBin] ?? 0)) peakBin = i;
+        }
+        expect(Math.abs(peakBin - 20)).toBeLessThanOrEqual(2);
+    });
+
+
     const makeSamples = (seconds: number, sampleRate = 44100, freq = 440) => {
         const samples = new Float32Array(Math.round(seconds * sampleRate));
         for (let i = 0; i < samples.length; i += 1) {

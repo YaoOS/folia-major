@@ -45,6 +45,23 @@ const fetchAudioBytes = async (audioElement: HTMLAudioElement): Promise<ArrayBuf
     }
 };
 
+/** WAV 头不是固定 44 字节（ffmpeg 常写 78 字节的 LIST 块）：按 chunk 找 data 起点。 */
+const findWavDataOffset = (bytes: Uint8Array): number => {
+    const readTag = (offset: number) => String.fromCharCode(
+        bytes[offset] ?? 0, bytes[offset + 1] ?? 0, bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0,
+    );
+    if (bytes.byteLength < 12 || readTag(0) !== 'RIFF') return 44;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 12;
+    while (offset + 8 <= bytes.byteLength) {
+        const id = readTag(offset);
+        const size = view.getUint32(offset + 4, true);
+        if (id === 'data') return offset + 8;
+        offset += 8 + size + (size % 2);
+    }
+    return 44;
+};
+
 export const usePreciseVideoExport = ({
     isElectronWindow,
     audioRef,
@@ -149,30 +166,39 @@ export const usePreciseVideoExport = ({
         framesDirRef.current = framesDir;
         let removeCursorGuard: (() => void) | null = null;
         let escapeExitListener: ((event: KeyboardEvent) => void) | null = null;
-        let clickThroughBeforeRecording: boolean | null = null;
+        // 是我们自己开的穿透才由我们自己关：读不到原状态时也按「我们开的」处理，
+        // 否则一旦 IPC 失败，导出结束后整窗穿透，鼠标点哪都没反应，只能重启。
+        let clickThroughEnabledByUs = false;
         let audioTempPath: string | null = null;
         let uiRestored = false;
-        // 渲染结束（或取消）就立刻把界面还给用户：合成可能要跑几分钟，不能一直锁着。
+        let composing = false;
+        // 逐帧阶段结束就立刻把界面还给用户：合成可能要跑几分钟，不能一直锁着。
+        // 但 Esc 监听要留到合成结束——合成同样能停（主进程 abort ffmpeg）。
         const restoreUi = () => {
             if (uiRestored) return;
             uiRestored = true;
-            if (escapeExitListener) {
-                window.removeEventListener('keydown', escapeExitListener, true);
-            }
             setIsPlayerChromeHidden(false);
             setIsVideoExportRecording(false);
             removeCursorGuard?.();
-            if (clickThroughBeforeRecording === false) {
+            if (clickThroughEnabledByUs) {
                 void electron?.setMainWindowClickThroughEnabled(false).catch(() => {});
             }
+            // 几何也一起还回去：合成要跑几分钟，不能让人对着一个 4K 尺寸的窗口干等。
+            void electron?.restoreVideoExportWindow().catch(() => {});
         };
         const previousPlaybackRate = audioElement.playbackRate;
         const wasPaused = audioElement.paused;
         const previousTime = audioElement.currentTime;
         const previousLoop = audioElement.loop;
+        const previousMuted = audioElement.muted;
 
         runningRef.current = true;
         cancelRequestedRef.current = false;
+        // 任务栏进度是渲染期唯一的对外指示（屏幕上 chrome 全隐藏）。窗口关掉后 invoke 会 reject，
+        // 所以一律吞掉，别把 unhandled rejection 留给主进程。
+        const reportProgress = (value: number) => {
+            void Promise.resolve(electron.reportPreciseExportProgress?.(value)).catch(() => {});
+        };
         try {
             setExportState({
                 status: 'preparing',
@@ -188,9 +214,12 @@ export const usePreciseVideoExport = ({
             navigateToPlayer();
             setIsPanelOpen(false);
             setIsPlayerChromeHidden(true);
-            clickThroughBeforeRecording = await electron.getMainWindowClickThroughEnabled().catch(() => false);
-            if (!clickThroughBeforeRecording) {
+            // 读不到就当作「原来没开」并记成我们开的：宁可结束时多关一次，
+            // 也不能出现「结束时以为用户本来开着、于是不关」而整窗穿透没人收。
+            const clickThroughWasOn = await electron.getMainWindowClickThroughEnabled().catch(() => null);
+            if (clickThroughWasOn !== true) {
                 await electron.setMainWindowClickThroughEnabled(true).catch(() => {});
+                clickThroughEnabledByUs = true;
             }
             removeCursorGuard = installVideoExportCursorGuard();
             const escapeCounter = createEscapeTapCounter({ requiredTaps: ESCAPE_TAPS_TO_EXIT, windowMs: ESCAPE_TAP_WINDOW_MS });
@@ -201,6 +230,7 @@ export const usePreciseVideoExport = ({
                 }
                 if (escapeCounter.tap()) {
                     stopActiveExport(true);
+                    if (composing) void electron.cancelPreciseCompose().catch(() => {});
                 }
             };
             window.addEventListener('keydown', escapeExitListener, true);
@@ -234,19 +264,22 @@ export const usePreciseVideoExport = ({
             const audioTemp = await electron.writePreciseExportAudioTemp(`audio-${Date.now()}.bin`, audioBytes);
             audioTempPath = audioTemp.path;
             const wav = await electron.decodePreciseExportAudioWav(audioTempPath).catch(() => null);
-            if (wav) {
-                // 44 字节 WAV 头 → 16bit 单声道样本。
-                const sampleCount = Math.floor((wav.byteLength - 44) / 2);
-                if (sampleCount > 0) {
-                    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
-                    const samples = new Float32Array(sampleCount);
-                    for (let i = 0; i < sampleCount; i += 1) {
-                        samples[i] = view.getInt16(44 + i * 2, true) / 32768;
-                    }
-                    spectrum = new OfflineAudioSpectrum(samples, { sampleRate: 44100 });
-                }
+            // 解不出样本就没有频谱：可视化器整场不动，出来的是一部「有声音但画面是死的」影片。
+            // 这种片子不该被当成成功，宁可当场停。
+            const dataOffset = wav ? findWavDataOffset(wav) : 0;
+            const sampleCount = wav ? Math.max(0, Math.floor((wav.byteLength - dataOffset) / 2)) : 0;
+            if (!wav || sampleCount === 0) {
+                throw new Error(t('export.preciseAudioUnavailable'));
             }
+            // 按 data chunk 找起点（头长度不固定），再按 16bit 单声道读样本。
+            const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+            const samples = new Float32Array(sampleCount);
+            for (let i = 0; i < sampleCount; i += 1) {
+                samples[i] = view.getInt16(dataOffset + i * 2, true) / 32768;
+            }
+            spectrum = new OfflineAudioSpectrum(samples, { sampleRate: 44100 });
 
+            reportProgress(2);
             for (let remaining = COUNTDOWN_SECONDS; remaining > 0; remaining -= 1) {
                 setExportState(prev => ({ ...prev, status: 'countdown', countdown: remaining }));
                 await wait(1000);
@@ -311,14 +344,33 @@ export const usePreciseVideoExport = ({
 
             setExportState(prev => ({ ...prev, status: 'recording', countdown: null }));
 
+            // 窗口不可见就等着（最多 10 分钟），期间 Esc 仍可取消。
+            const waitForWindowVisible = async () => {
+                const deadline = Date.now() + 10 * 60 * 1000;
+                while (document.visibilityState !== 'visible') {
+                    if (cancelRequestedRef.current) return false;
+                    // 最小化的窗口收不到键盘事件，但 Esc 之外还有取消按钮/托盘可以置旗标，
+                    // 这里必须继续轮询，否则它就是个只能等技术性超时的死循环。
+                    if (Date.now() > deadline) return false;
+                    await wait(500);
+                }
+                return true;
+            };
+
             for (let frameIndex = 0; frameIndex < totalFrames && !cancelRequestedRef.current; frameIndex += 1) {
                 const frameTimeSec = frameIndex / plan.fps;
                 writeSpectrumAt(frameTimeSec);
                 audioElement.currentTime = frameTimeSec;
                 currentTime.set(frameTimeSec);
                 lyricCurrentTime.set(frameTimeSec);
+                // 窗口被遮住时 capturePage 只会拿到空图或上一帧，所以先等它重新可见；
+                // alt-tab 一下不该让半小时的渲染整场作废。
                 if (document.visibilityState !== 'visible') {
-                    throw new Error(t('export.preciseCaptureHidden'));
+                    const visible = await waitForWindowVisible();
+                    if (!visible) {
+                        if (cancelRequestedRef.current) break;
+                        throw new Error(t('export.preciseCaptureHidden'));
+                    }
                 }
                 await settleFrames();
                 if (!cancelRequestedRef.current) {
@@ -329,6 +381,22 @@ export const usePreciseVideoExport = ({
                         width: preset.width,
                         height: preset.height,
                     });
+                }
+                // 每 500 帧复查一次临时盘：4K 长片能在中途把盘写满，
+                // 等合成时才报错等于白跑一场。
+                if (frameIndex > 0 && frameIndex % 500 === 0) {
+                    const remaining = totalFrames - frameIndex;
+                    const room = await electron.ensurePreciseExportSpace({
+                        width: preset.width,
+                        height: preset.height,
+                        frames: remaining,
+                    }).catch(() => null);
+                    if (room && !room.ok) {
+                        throw new Error(t('export.preciseDiskSpaceLow'));
+                    }
+                }
+                if (frameIndex % 15 === 0) {
+                    reportProgress(plan.durationSec > 0 ? Math.min(1, frameTimeSec / plan.durationSec) : 0);
                 }
                 if (frameIndex % plan.fps === 0) {
                     setExportState(prev => ({
@@ -346,6 +414,8 @@ export const usePreciseVideoExport = ({
             // ---- 合成阶段：帧序列按 60fps 编码，再拼上原始音轨 ----
             // 界面先还回去（点击穿透、chrome、光标都恢复），合成在后台跑，用户能看见进度条。
             restoreUi();
+            composing = true;
+            reportProgress(2);
             setExportState(prev => ({ ...prev, status: 'finalizing', progress: 1 }));
             // 主进程负责拼 ffmpeg 参数（copy → aac → 无声三级兜底），这里只给语义。
             const composed = await electron.composePreciseExportFrames({
@@ -357,7 +427,15 @@ export const usePreciseVideoExport = ({
                 height: preset.height,
                 durationSec: plan.durationSec,
             });
-            await electron.removePreciseExportFramesDir(framesDir).catch(() => {});
+            // 取消可能踩在「controller 还没建起来」的那几百毫秒里：主进程会记住这次取消
+            // 并 abort，这里必须复查，否则用户按了三次 Esc 却拿到成品和被祝贺。
+            if (cancelRequestedRef.current) {
+                throw new Error(t('export.recordingCancelled'));
+            }
+            const framesRemoved = await electron.removePreciseExportFramesDir(framesDir).catch(() => false);
+            // 删成功才清引用：删除失败的话 finally 还会再试一次，不然就是永久孤儿。
+            if (framesRemoved) framesDirRef.current = null;
+            composing = false;
 
             setExportState({
                 ...idleVideoExportState(),
@@ -391,13 +469,20 @@ export const usePreciseVideoExport = ({
             }
         } finally {
             restoreUi();
+            if (escapeExitListener) {
+                window.removeEventListener('keydown', escapeExitListener, true);
+            }
+            void Promise.resolve(electron?.reportPreciseExportProgress?.(-1)).catch(() => {});
             audioElement.playbackRate = previousPlaybackRate;
-            audioElement.muted = false;
+            audioElement.muted = previousMuted;
             audioElement.loop = previousLoop;
+            audioElement.currentTime = previousTime;
+            currentTime.set(previousTime);
             if (wasPaused) {
                 audioElement.pause();
-                audioElement.currentTime = previousTime;
-                currentTime.set(previousTime);
+            } else {
+                // 进来时在播就接着播：逐帧渲染把它按下去了，不还原等于结束了还在原地停着。
+                void resumePlayback().catch(() => {});
             }
             if (framesDirRef.current) {
                 void electron?.removePreciseExportFramesDir(framesDirRef.current).catch(() => {});
