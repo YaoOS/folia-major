@@ -25,6 +25,7 @@ import { buildPreciseExportPlan } from '../services/preciseVideoExportPlanner';
 import { OfflineAudioSpectrum } from '../services/offlineAudioSpectrum';
 import { audioBands, audioPower, currentTime, lyricCurrentTime } from '../stores/motionSignals';
 import { offlineRenderCapture } from '../stores/offlineRenderCapture';
+import { advanceOfflineAnimationClock, startOfflineAnimationClock, stopOfflineAnimationClock } from '../utils/offlineAnimationClock';
 import { readIncomingLyricClock } from '../components/app/playback/bridges/incomingLyricClock';
 import { omni } from '../services/onlineMusic/omni';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
@@ -196,6 +197,7 @@ export const usePreciseVideoExport = ({
             uiRestored = true;
             // 让位的旗标必须在把界面还回去的同一刻释放：之后画面又归实时桥接管。
             offlineRenderCapture.active = false;
+            stopOfflineAnimationClock();
             setIsPlayerChromeHidden(false);
             setIsVideoExportRecording(false);
             removeCursorGuard?.();
@@ -314,6 +316,8 @@ export const usePreciseVideoExport = ({
             // 从这一帧起，时钟与频段由本循环独占：实时桥接让位，否则两边逐帧互相覆盖，
             // 录出来的频谱会来回闪、歌词会在两行之间跳。
             offlineRenderCapture.active = true;
+            // 动画时间也归渲染循环：真实时间下一帧要走 80–300ms，歌词过渡会被压缩成两三帧。
+            startOfflineAnimationClock();
             const totalFrames = plan.totalFrames;
             const writeSpectrumAt = (timeSec: number) => {
                 const frame = spectrum?.at(timeSec);
@@ -408,6 +412,9 @@ export const usePreciseVideoExport = ({
                         throw new Error(t('export.preciseCaptureHidden'));
                     }
                 }
+                // 推进动画时间要放在这一帧的 rAF 之前：framer/Pixi 在这一拍里把过渡画到
+                // 「视频里的这一刻」，截下来的才是正常速度的画面。
+                advanceOfflineAnimationClock();
                 await settleFrames();
                 if (!cancelRequestedRef.current) {
                     // 主进程截图：这一刻窗口表面就是这一帧的完整渲染结果。
