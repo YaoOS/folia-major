@@ -178,6 +178,18 @@ const resolveFrameSequenceBitrate = (width, height) => {
 };
 
 /**
+ * mp4 里能「原样直通」且各播放器都认的音轨编码。
+ * mp3 虽然 ffmpeg 肯写进 mp4，但那是个不合规组合：很多播放器（含 Chromium 的 mp4 解复用）
+ * 拿到这种文件是有画面没声音，所以 mp3 一律转 AAC。flac/alac 同理走转码。
+ */
+const MP4_PASSTHROUGH_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3']);
+
+/** 音源编码 → 合成时的音轨模式：能直通就直通，其余转 320k AAC。 */
+const resolveFrameSequenceAudioMode = (codec) => (
+    MP4_PASSTHROUGH_AUDIO_CODECS.has(String(codec || '').toLowerCase()) ? 'copy' : 'aac'
+);
+
+/**
  * 逐帧 PNG/JPEG 序列 → H.264 MP4。
  * 参数在主进程拼，渲染层只给语义（目录、音源、时长、分辨率），不递裸 args。
  * audioMode: 'copy' 原始音轨直通（逐位一致）→ 'aac' 转码兜底 → 'none' 无声成片。
@@ -255,4 +267,4 @@ const runPreciseCompose = ({ ffmpegPath, args, onStderr, signal }) => new Promis
   if (signal?.aborted) abort();
 });
 
-module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild, buildFrameSequenceArgs };
+module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild, buildFrameSequenceArgs, resolveFrameSequenceAudioMode, MP4_PASSTHROUGH_AUDIO_CODECS };

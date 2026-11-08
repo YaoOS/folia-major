@@ -8103,6 +8103,28 @@ ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
   return { path: file, width: image.getSize().width, height: image.getSize().height };
 });
 
+/**
+ * 读音源的编码名（`Audio: mp3 (mp3float)` 里的 mp3）。
+ * ffmpeg 只给了输入、没有输出文件时会以非零码退出，这属于正常探测，只看 stderr。
+ */
+const probeAudioCodec = async ({ ffmpegPath, audioPath }) => {
+  let text = '';
+  try {
+    await preciseVideoExport.runPreciseCompose({
+      ffmpegPath,
+      args: ['-hide_banner', '-nostdin', '-i', audioPath],
+      onStderr: chunk => {
+        text += chunk;
+      },
+    });
+  } catch (error) {
+    // 没有输出文件 → ffmpeg 以非零码退出，stderr 全文就是错误信息。
+    text += `${error?.message || ''}`;
+  }
+  const match = /Audio:\s*([a-zA-Z0-9_]+)/.exec(text);
+  return match ? match[1].toLowerCase() : '';
+};
+
 ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to compose a frame export.');
@@ -8134,6 +8156,10 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
     height: Number(payload?.height) || 1080,
     durationSec: Number(payload?.durationSec) || 0,
   };
+  // 音轨模式按音源编码决定：mp3/flac 硬 copy 进 mp4 会得到「有画面没声音」的文件——
+  // mp3 在 mp4 里不合规，很多播放器根本不解码那一轨。能直通的只有 aac/ac3/eac3。
+  const audioCodec = audioInput ? await probeAudioCodec({ ffmpegPath: status.path, audioPath: audioInput }) : '';
+  const firstAudioMode = audioInput ? preciseVideoExport.resolveFrameSequenceAudioMode(audioCodec) : 'none';
   let audioUsed = Boolean(audioInput);
   const controller = new AbortController();
   activeComposeController = controller;
@@ -8148,21 +8174,27 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   });
   try {
     try {
-      // 原始音轨直通：音质与音源逐位一致。
-      await composeOnce({ ...frameOptions, audioMode: audioInput ? 'copy' : 'none' });
-    } catch (copyError) {
-      if (!audioInput || controller.signal.aborted) throw copyError;
-      // 只有「容器不吃这个编码」（flac/alac 进 mp4）才值得降级；帧缺失、磁盘满这类
-      // 错误降级也救不回来，只会把真正的原因吞掉。
-      if (!isAudioMuxFailure(copyError)) throw copyError;
-      try {
-        // 转 320k AAC 兜底。
-        await composeOnce({ ...frameOptions, audioMode: 'aac' });
-      } catch (aacError) {
-        if (controller.signal.aborted) throw aacError;
-        if (!isAudioMuxFailure(aacError)) throw aacError;
+      // aac/ac3 直通（音源逐位一致）；其它编码转 320k AAC。
+      await composeOnce({ ...frameOptions, audioMode: firstAudioMode });
+    } catch (firstError) {
+      if (!audioInput || controller.signal.aborted) throw firstError;
+      // 只有「容器不吃这个编码」才值得降级；帧缺失、磁盘满这类错误降级也救不回来，
+      // 只会把真正的原因吞掉。
+      if (!isAudioMuxFailure(firstError)) throw firstError;
+      if (firstAudioMode === 'aac') {
+        // 转码都进不去 mp4：放弃音轨，至少把画面交出来（渲染端会提示无声）。
         audioUsed = false;
         await composeOnce({ ...frameOptions, audioInput: null, audioMode: 'none' });
+      } else {
+        try {
+          // 直通失败 → 转 320k AAC 兜底。
+          await composeOnce({ ...frameOptions, audioMode: 'aac' });
+        } catch (aacError) {
+          if (controller.signal.aborted) throw aacError;
+          if (!isAudioMuxFailure(aacError)) throw aacError;
+          audioUsed = false;
+          await composeOnce({ ...frameOptions, audioInput: null, audioMode: 'none' });
+        }
       }
     }
   } catch (error) {

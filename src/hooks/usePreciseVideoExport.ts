@@ -23,6 +23,7 @@ import { createEscapeTapCounter } from '../utils/escapeTapCounter';
 import { buildPreciseExportPlan } from '../services/preciseVideoExportPlanner';
 import { OfflineAudioSpectrum } from '../services/offlineAudioSpectrum';
 import { audioBands, audioPower, currentTime, lyricCurrentTime } from '../stores/motionSignals';
+import { offlineRenderCapture } from '../stores/offlineRenderCapture';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 
 const COUNTDOWN_SECONDS = 3;
@@ -94,6 +95,9 @@ export const usePreciseVideoExport = ({
             return;
         }
         let active = true;
+        // 上一次渲染要是被强杀在逐帧循环里，让位旗标可能还立着：挂载时先放倒，
+        // 否则实时桥接永远不接管，整个界面的频谱和歌词都会停住。
+        offlineRenderCapture.active = false;
         void window.electron.getPreciseFfmpegStatus().then(status => {
             if (active) setFfmpegAvailable(Boolean(status?.available));
         }).catch(() => {
@@ -177,6 +181,8 @@ export const usePreciseVideoExport = ({
         const restoreUi = () => {
             if (uiRestored) return;
             uiRestored = true;
+            // 让位的旗标必须在把界面还回去的同一刻释放：之后画面又归实时桥接管。
+            offlineRenderCapture.active = false;
             setIsPlayerChromeHidden(false);
             setIsVideoExportRecording(false);
             removeCursorGuard?.();
@@ -293,6 +299,9 @@ export const usePreciseVideoExport = ({
             // 的离线频谱，等三个 rAF（等 Pixi 把这一帧画完且合成器提交），再让主进程把这一帧
             // 截成 JPEG。录出来的每一帧都是完整渲染的整帧。音频保持静音暂停——播放根本没在跑。
             audioElement.muted = true;
+            // 从这一帧起，时钟与频段由本循环独占：实时桥接让位，否则两边逐帧互相覆盖，
+            // 录出来的频谱会来回闪、歌词会在两行之间跳。
+            offlineRenderCapture.active = true;
             const totalFrames = plan.totalFrames;
             const writeSpectrumAt = (timeSec: number) => {
                 const frame = spectrum?.at(timeSec);

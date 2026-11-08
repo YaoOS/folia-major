@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildFrameSequenceArgs } from '../../../electron/preciseVideoExport.cjs';
+import { buildFrameSequenceArgs, resolveFrameSequenceAudioMode } from '../../../electron/preciseVideoExport.cjs';
 
 // test/unit/electron/preciseVideoExportArgs.test.ts
 // 主进程拼的逐帧合成参数：image2 序列 → H.264，音轨 copy → aac → 无声三级兜底。
@@ -48,5 +48,19 @@ describe('buildFrameSequenceArgs', () => {
 
         const hd = buildFrameSequenceArgs({ ...base, width: 1280, height: 720 });
         expect(hd[hd.indexOf('-maxrate') + 1]).toBe('14M');
+    });
+});
+
+describe('resolveFrameSequenceAudioMode', () => {
+    it('copies only the codecs mp4 can carry verbatim', () => {
+        expect(resolveFrameSequenceAudioMode('aac')).toBe('copy');
+        expect(resolveFrameSequenceAudioMode('EAC3')).toBe('copy');
+    });
+
+    it('transcodes mp3 and flac, which would otherwise give a silent picture', () => {
+        // mp3 塞进 mp4 是 ffmpeg 肯写、播放器不肯解的典型组合。
+        expect(resolveFrameSequenceAudioMode('mp3')).toBe('aac');
+        expect(resolveFrameSequenceAudioMode('flac')).toBe('aac');
+        expect(resolveFrameSequenceAudioMode('')).toBe('aac');
     });
 });
