@@ -7985,6 +7985,9 @@ ipcMain.handle('precise-video-export-ffmpeg-status', async (event, refresh) => {
 // 渲染录制的会话状态：帧目录只开一次，合成只认渲染层刚在保存对话框里选过的那个路径。
 let activePreciseFramesDir = null;
 let lastVideoExportPath = null;
+/** 本次导出已落盘的帧数与字节数：磁盘预算按实测均值算，别按最坏情况把整块盘判死。 */
+let activeFramesBytes = 0;
+let activeFramesCount = 0;
 /** 正在跑的合成：Esc 想停的时候要能一刀砍掉，否则 4K 编码能把人锁十几分钟。 */
 let activeComposeController = null;
 /** 合成还没建起 controller 就收到了取消：建起来那一刻立刻 abort，别让它白跑。 */
@@ -8016,18 +8019,27 @@ const isAudioMuxFailure = (error) => {
  * 渲染录制要多少临时盘：一帧 JPEG(95) 约 0.2 字节/像素，再留 1.5 倍余量。
  * 1080p 一首歌上万帧就是几个 GB，开渲前先问清楚，别把系统盘写满。
  */
-const estimateFrameBytes = ({ width, height, frames }) => {
+/**
+ * 估算还要多少临时盘。已经渲过一批帧就按实测均值外推（同一套可视化器、同一分辨率，
+ * 帧体积基本稳定）；一帧都没渲时才用 0.2 B/px 兜底。之前统一的 0.35 B/px + 1.2 余量
+ * 把 1080p 一首 4 分钟的歌估成 13 GB，实测只要 2 GB 多，等于用估算把用户挡在门外。
+ */
+const estimateFrameBytes = ({ width, height, frames, averageFrameBytes }) => {
   const safeFrames = Number(frames) > 0 ? Number(frames) : 1;
   const pixels = (Number(width) || 1920) * (Number(height) || 1080);
-  // 实测 1080p 单帧 JPEG（质量 95）约 580 KB ≈ 0.28 B/px，按 0.35 留一成余量。
-  return Math.ceil(safeFrames * Math.max(120 * 1024, pixels * 0.35) * 1.2);
+  const measured = Number(averageFrameBytes);
+  const perFrame = Number.isFinite(measured) && measured > 0 ? measured : Math.max(100 * 1024, pixels * 0.2);
+  return Math.ceil(safeFrames * perFrame * 1.15);
 };
 
 ipcMain.handle('precise-video-export-ensure-space', async (event, payload) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to check disk space.');
   }
-  const requiredBytes = estimateFrameBytes(payload || {});
+  // 渲了几帧之后就知道这套画面的真实帧体积了：按实测均值算剩下的，
+  // 而不是一直用兜底系数把整首歌按最坏情况估一遍。
+  const averageFrameBytes = activeFramesCount >= 24 ? activeFramesBytes / activeFramesCount : 0;
+  const requiredBytes = estimateFrameBytes({ ...(payload || {}), averageFrameBytes });
   try {
     const stats = await fsp.statfs(app.getPath('temp'));
     const freeBytes = Number(stats.bavail) * Number(stats.bsize);
@@ -8045,6 +8057,8 @@ ipcMain.handle('precise-video-export-frames-dir', async (event) => {
   const dir = path.join(framesRootDir(), `${Date.now()}-${process.pid}`);
   await fsp.mkdir(dir, { recursive: true });
   activePreciseFramesDir = dir;
+  activeFramesBytes = 0;
+  activeFramesCount = 0;
   return { dir };
 });
 
@@ -8099,7 +8113,10 @@ ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
   // JPEG 而不是 PNG：1080p 一首歌要上万帧，PNG 一张 1–2 MB（十几 GB 临时盘），
   // JPEG(95) 体积约十分之一、编码快一个数量级，过一遍 crf 18 的 H.264 之后肉眼看不出差别。
   const file = path.join(dir, `frame-${String(index).padStart(6, '0')}.jpg`);
-  await fsp.writeFile(file, image.toJPEG(95));
+  const jpeg = image.toJPEG(95);
+  await fsp.writeFile(file, jpeg);
+  activeFramesBytes += jpeg.length;
+  activeFramesCount += 1;
   return { path: file, width: image.getSize().width, height: image.getSize().height };
 });
 
@@ -8260,6 +8277,8 @@ ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
   await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   if (activePreciseFramesDir && samePath(activePreciseFramesDir, dir)) {
     activePreciseFramesDir = null;
+    activeFramesBytes = 0;
+    activeFramesCount = 0;
   }
   return true;
 });
