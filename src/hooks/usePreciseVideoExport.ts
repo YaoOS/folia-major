@@ -11,7 +11,8 @@ import type { SongResult } from '../types';
 import type { VideoExportPreset, VideoExportState } from '../types/videoExport';
 import { idleVideoExportState } from '../types/videoExport';
 import { useTranslation } from 'react-i18next';
-import { usePlaybackStore } from '../stores/usePlaybackStore';
+import { selectDisplayLyrics, setCurrentLineIndex, usePlaybackStore } from '../stores/usePlaybackStore';
+import { useLyricSettingsStore } from '../stores/useLyricSettingsStore';
 import { useAppChromeStore } from '../stores/useAppChromeStore';
 import { setIsPanelOpen } from '../stores/useAppViewStore';
 import {
@@ -24,6 +25,8 @@ import { buildPreciseExportPlan } from '../services/preciseVideoExportPlanner';
 import { OfflineAudioSpectrum } from '../services/offlineAudioSpectrum';
 import { audioBands, audioPower, currentTime, lyricCurrentTime } from '../stores/motionSignals';
 import { offlineRenderCapture } from '../stores/offlineRenderCapture';
+import { readIncomingLyricClock } from '../components/app/playback/bridges/incomingLyricClock';
+import { omni } from '../services/onlineMusic/omni';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 
 const COUNTDOWN_SECONDS = 3;
@@ -95,9 +98,6 @@ export const usePreciseVideoExport = ({
             return;
         }
         let active = true;
-        // 上一次渲染要是被强杀在逐帧循环里，让位旗标可能还立着：挂载时先放倒，
-        // 否则实时桥接永远不接管，整个界面的频谱和歌词都会停住。
-        offlineRenderCapture.active = false;
         void window.electron.getPreciseFfmpegStatus().then(status => {
             if (active) setFfmpegAvailable(Boolean(status?.available));
         }).catch(() => {
@@ -128,8 +128,12 @@ export const usePreciseVideoExport = ({
             setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.noRecordableContent') });
             return;
         }
+        // 先占位再 await：保存对话框、磁盘检查、ffmpeg 探测都要几百毫秒，
+        // 期间再点一次会并发进入，第二次的清旗标和收尾会把第一次的渲染搅乱。
+        runningRef.current = true;
         const ffmpegStatus = await electron.getPreciseFfmpegStatus().catch(() => null);
         if (!ffmpegStatus?.available) {
+            runningRef.current = false;
             setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.preciseFfmpegMissing') });
             return;
         }
@@ -137,6 +141,7 @@ export const usePreciseVideoExport = ({
         const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : audioElement.duration;
         // 时长还不知道就没有帧数，渲出来会是 0 秒的空文件——先让音频加载完。
         if (!Number.isFinite(knownDuration) || knownDuration <= 0) {
+            runningRef.current = false;
             setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.preciseDurationUnknown') });
             return;
         }
@@ -147,6 +152,7 @@ export const usePreciseVideoExport = ({
             'MP4 Video',
         );
         if (saveResult.canceled || !saveResult.filePath) {
+            runningRef.current = false;
             setExportState(idleVideoExportState());
             return;
         }
@@ -159,13 +165,20 @@ export const usePreciseVideoExport = ({
             frames: plan.totalFrames,
         }).catch(() => null);
         if (space && !space.ok) {
+            runningRef.current = false;
             setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.preciseDiskSpaceLow') });
             return;
         }
 
         // 逐帧渲染：一帧一张 JPEG 落盘，结束后由完整版 ffmpeg 按固定帧率编码。
         // 慢是慢，但每帧都是渲染完的整帧——不经过录屏，掉帧无从发生。
-        const framesSession = await electron.openPreciseExportFramesDir();
+        // 帧目录建不出来就立刻收手：占位在上面，漏了这里会让按钮永久 disabled。
+        const framesSession = await electron.openPreciseExportFramesDir().catch(() => null);
+        if (!framesSession?.dir) {
+            runningRef.current = false;
+            setExportState({ ...idleVideoExportState(), status: 'error', presetId: preset.id, error: t('export.recorderUnknownError') });
+            return;
+        }
         const framesDir = framesSession.dir;
         framesDirRef.current = framesDir;
         let removeCursorGuard: (() => void) | null = null;
@@ -198,7 +211,6 @@ export const usePreciseVideoExport = ({
         const previousLoop = audioElement.loop;
         const previousMuted = audioElement.muted;
 
-        runningRef.current = true;
         cancelRequestedRef.current = false;
         // 任务栏进度是渲染期唯一的对外指示（屏幕上 chrome 全隐藏）。窗口关掉后 invoke 会 reject，
         // 所以一律吞掉，别把 unhandled rejection 留给主进程。
@@ -366,12 +378,27 @@ export const usePreciseVideoExport = ({
                 return true;
             };
 
+            // 渲染期唯一的歌词写入者。偏移量与片段起点必须和实时桥接完全一致：
+            // 少写 offset 会让成片的歌词整体偏移掉用户按曲校正的量，少写 clipStart 会让
+            // 预览片段从歌曲开头算起（画面对得上，歌词差一整段）。
+            const lyricOffsetMs = usePlaybackStore.getState().lyricTimelineOffsetMs
+                + useLyricSettingsStore.getState().globalLyricTimelineOffsetMs;
+            const lyricLines = selectDisplayLyrics(usePlaybackStore.getState());
+            const clipStartSec = omni.previewClipStartMsOfAudioSource(audioElement.currentSrc || '') / 1000;
+            let renderedLineIndex = -1;
+
             for (let frameIndex = 0; frameIndex < totalFrames && !cancelRequestedRef.current; frameIndex += 1) {
                 const frameTimeSec = frameIndex / plan.fps;
                 writeSpectrumAt(frameTimeSec);
                 audioElement.currentTime = frameTimeSec;
                 currentTime.set(frameTimeSec);
-                lyricCurrentTime.set(frameTimeSec);
+                // 行号只在变化时写：每帧都 set 会把 React 拖进每帧一次的重渲染。
+                const lyricClock = readIncomingLyricClock(frameTimeSec + clipStartSec, lyricOffsetMs, lyricLines?.lines);
+                lyricCurrentTime.set(lyricClock.lyricTimeSec);
+                if (lyricClock.lineIndex !== renderedLineIndex) {
+                    renderedLineIndex = lyricClock.lineIndex;
+                    setCurrentLineIndex(lyricClock.lineIndex);
+                }
                 // 窗口被遮住时 capturePage 只会拿到空图或上一帧，所以先等它重新可见；
                 // alt-tab 一下不该让半小时的渲染整场作废。
                 if (document.visibilityState !== 'visible') {

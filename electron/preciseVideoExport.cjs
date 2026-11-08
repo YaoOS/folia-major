@@ -186,13 +186,14 @@ const MP4_PASSTHROUGH_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3']);
 
 /** 音源编码 → 合成时的音轨模式：能直通就直通，其余转 320k AAC。 */
 const resolveFrameSequenceAudioMode = (codec) => (
-    MP4_PASSTHROUGH_AUDIO_CODECS.has(String(codec || '').toLowerCase()) ? 'copy' : 'aac'
+  MP4_PASSTHROUGH_AUDIO_CODECS.has(String(codec || '').toLowerCase()) ? 'copy' : 'aac'
 );
 
 /**
  * 逐帧 PNG/JPEG 序列 → H.264 MP4。
  * 参数在主进程拼，渲染层只给语义（目录、音源、时长、分辨率），不递裸 args。
  * audioMode: 'copy' 原始音轨直通（逐位一致）→ 'aac' 转码兜底 → 'none' 无声成片。
+ * 默认值是 'aac'：漏传时宁可转码，也别再回到「mp3 直通进 mp4 → 有画面没声音」。
  */
 const buildFrameSequenceArgs = ({
   framesDir,
@@ -202,7 +203,7 @@ const buildFrameSequenceArgs = ({
   width = 1920,
   height = 1080,
   durationSec = 0,
-  audioMode = 'copy',
+  audioMode = 'aac',
 }) => {
   const pattern = path.join(framesDir, 'frame-%06d.jpg');
   const safeFps = Number(fps) > 0 ? Number(fps) : 60;
@@ -226,10 +227,13 @@ const buildFrameSequenceArgs = ({
     '-movflags', '+faststart',
     '-map', '0:v:0',
   );
-  // 以成片时长为准：音轨比画面短时补静音而不是截断视频。
+  // 以成片时长为准。注意 mp4 不会替短音轨补静音，音源短于画面时尾部就是静音缺轨；
+  // 要补得靠 `-af apad`，但那要求重编码，和 copy 直通互斥，所以这里只保证不截断视频。
   if (Number(durationSec) > 0) args.push('-t', Number(durationSec).toFixed(3));
   if (withAudio) {
-    args.push('-map', '1:a:0?');
+    // 不用可选映射：音源没音轨时要让 ffmpeg 报错、走降级链并如实回报 audioUsed=false，
+    // 否则 `-map 1:a:0?` 会悄悄产出无声文件还报成功。
+    args.push('-map', '1:a:0');
     if (audioMode === 'aac') args.push('-c:a', 'aac', '-b:a', '320k');
     else args.push('-c:a', 'copy');
   } else {
@@ -239,7 +243,7 @@ const buildFrameSequenceArgs = ({
   return args;
 };
 
-/** 慢速视频 + 原始音源 → 1× 速 MP4（旧慢录管线留作兼容，新渲染走 buildFrameSequenceArgs）。 */
+/** 通用 ffmpeg 调用：跑完 args 就 resolve，非零退出把 stderr 尾巴当错误抛出（也用于纯探测）。 */
 const runPreciseCompose = ({ ffmpegPath, args, onStderr, signal }) => new Promise((resolve, reject) => {
   const child = spawn(ffmpegPath, args, { windowsHide: true });
   let stderrTail = '';
@@ -267,4 +271,4 @@ const runPreciseCompose = ({ ffmpegPath, args, onStderr, signal }) => new Promis
   if (signal?.aborted) abort();
 });
 
-module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild, buildFrameSequenceArgs, resolveFrameSequenceAudioMode, MP4_PASSTHROUGH_AUDIO_CODECS };
+module.exports = { resolvePreciseFfmpeg, runPreciseCompose, probeFullBuild, buildFrameSequenceArgs, resolveFrameSequenceAudioMode };

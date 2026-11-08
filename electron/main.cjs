@@ -8009,7 +8009,7 @@ const isInsideDir = (candidate, root) => {
 /** 容器/编码不兼容（flac 进 mp4 这类）才算音轨问题，其它错误不该被降级掩盖。 */
 const isAudioMuxFailure = (error) => {
   const text = `${error?.message || ''}`.toLowerCase();
-  return /codec|container|muxer|not currently supported|incompatible|tag not|not allowed in|incorrect codec/.test(text);
+  return /codec|container|muxer|not currently supported|incompatible|tag not|not allowed in|incorrect codec|matches no streams/.test(text);
 };
 
 /**
@@ -8107,7 +8107,7 @@ ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
  * 读音源的编码名（`Audio: mp3 (mp3float)` 里的 mp3）。
  * ffmpeg 只给了输入、没有输出文件时会以非零码退出，这属于正常探测，只看 stderr。
  */
-const probeAudioCodec = async ({ ffmpegPath, audioPath }) => {
+const probeAudioCodec = async ({ ffmpegPath, audioPath, signal }) => {
   let text = '';
   try {
     await preciseVideoExport.runPreciseCompose({
@@ -8116,6 +8116,7 @@ const probeAudioCodec = async ({ ffmpegPath, audioPath }) => {
       onStderr: chunk => {
         text += chunk;
       },
+      signal,
     });
   } catch (error) {
     // 没有输出文件 → ffmpeg 以非零码退出，stderr 全文就是错误信息。
@@ -8158,15 +8159,18 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   };
   // 音轨模式按音源编码决定：mp3/flac 硬 copy 进 mp4 会得到「有画面没声音」的文件——
   // mp3 在 mp4 里不合规，很多播放器根本不解码那一轨。能直通的只有 aac/ac3/eac3。
-  const audioCodec = audioInput ? await probeAudioCodec({ ffmpegPath: status.path, audioPath: audioInput }) : '';
-  const firstAudioMode = audioInput ? preciseVideoExport.resolveFrameSequenceAudioMode(audioCodec) : 'none';
   let audioUsed = Boolean(audioInput);
+  // 控制器先建：探测也要能被取消，否则用户在探测那半秒里按的取消要等它跑完才生效。
   const controller = new AbortController();
   activeComposeController = controller;
   if (pendingComposeCancel) {
     pendingComposeCancel = false;
     controller.abort();
   }
+  const audioCodec = audioInput
+      ? await probeAudioCodec({ ffmpegPath: status.path, audioPath: audioInput, signal: controller.signal })
+      : '';
+  const firstAudioMode = audioInput ? preciseVideoExport.resolveFrameSequenceAudioMode(audioCodec) : 'none';
   const composeOnce = (options) => preciseVideoExport.runPreciseCompose({
     ffmpegPath: status.path,
     args: preciseVideoExport.buildFrameSequenceArgs(options),

@@ -22,6 +22,9 @@ describe('buildFrameSequenceArgs', () => {
         expect(args[args.indexOf('-start_number') + 1]).toBe('0');
         expect(args[args.indexOf('-i') + 1]).toBe('C:\\Temp\\frames\\frame-%06d.jpg');
         expect(args[args.indexOf('-c:a') + 1]).toBe('copy');
+        // 必选映射：音源没音轨时要让 ffmpeg 报错，而不是悄悄产出无声文件。
+        expect(args).toContain('1:a:0');
+        expect(args).not.toContain('1:a:0?');
         expect(args[args.indexOf('-t') + 1]).toBe('240.000');
         expect(args).not.toContain('-an');
         expect(args[args.length - 1]).toBe('C:\\out\\song.mp4');
