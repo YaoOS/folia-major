@@ -125,7 +125,7 @@ const FirstFrame: React.FC<{ onDrawn: () => void }> = ({ onDrawn }) => {
             const materials = gl.compile(scene, camera);
             const look = () => {
                 if (!mounted.current) return;
-                const started = performance.now();
+                const started = Date.now();
                 // Each question is an answer from the GPU process: in the order the programs were made,
                 // and the first unfinished one ends the look.
                 for (const material of materials) {
@@ -135,7 +135,7 @@ const FirstFrame: React.FC<{ onDrawn: () => void }> = ({ onDrawn }) => {
                     if (currentProgram && !currentProgram.isReady()) break;
                     currentProgram?.getUniforms();
                     materials.delete(material);
-                    if (performance.now() - started > 4) break;
+                    if (Date.now() - started > 4) break;
                 }
                 if (materials.size === 0) linking.current = 'done';
                 else window.setTimeout(look, 10);

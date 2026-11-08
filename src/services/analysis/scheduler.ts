@@ -112,7 +112,9 @@ export interface Scheduler {
 
 const hasDeadline = (request: UnitRequest<unknown>) => request.deadline !== undefined && Number.isFinite(request.deadline);
 
-export const createScheduler = ({ now = () => performance.now(), isLoaded = () => true, frames = null, log = line => console.info(line), onUnit }: SchedulerOptions = {}): Scheduler => {
+// `Date.now()` rather than `performance.now()`: the render recorder freezes the latter to
+// video time, which would flatten every measurement it takes.
+export const createScheduler = ({ now = () => Date.now(), isLoaded = () => true, frames = null, log = line => console.info(line), onUnit }: SchedulerOptions = {}): Scheduler => {
     const queue: Entry[] = [];
     const averages = new Map<string, number>();
     const loads = new Map<string, number>();

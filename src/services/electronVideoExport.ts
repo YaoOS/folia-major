@@ -42,7 +42,9 @@ export const wait = (ms: number) => new Promise(resolve => window.setTimeout(res
 // remaining mismatch.
 export const waitForExportViewport = async (preset: VideoExportPreset, timeoutMs = 1500) => {
     const tolerance = 4;
-    const deadline = performance.now() + timeoutMs;
+    // `Date.now()` so the deadline still passes while the render recorder freezes
+    // `performance.now()` to video time.
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
         const dpr = window.devicePixelRatio || 1;
         const physicalWidth = Math.round(window.innerWidth * dpr);
@@ -53,7 +55,7 @@ export const waitForExportViewport = async (preset: VideoExportPreset, timeoutMs
         ) {
             return true;
         }
-        if (performance.now() >= deadline) {
+        if (Date.now() >= deadline) {
             console.warn(
                 `[VideoExport] viewport ${physicalWidth}x${physicalHeight} did not reach ` +
                 `${preset.width}x${preset.height} within ${timeoutMs}ms`,

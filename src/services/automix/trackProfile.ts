@@ -766,7 +766,7 @@ export const analyseTrack = async (
     const previousChroma = new Float64Array(12);
     const chromaEnvelope: number[] = [];
     let frames = 0;
-    let yieldBy = performance.now() + YIELD_BUDGET_MS;
+    let yieldBy = Date.now() + YIELD_BUDGET_MS;
 
     for (let start = 0; start + FFT_SIZE <= mono.length; start += HOP) {
         frame.set(mono.subarray(start, start + FFT_SIZE));
@@ -879,11 +879,13 @@ export const analyseTrack = async (
         previous.set(spectrum);
 
         frames += 1;
-        // Checked every frame: `performance.now()` is tens of nanoseconds against a frame that
-        // costs tens of microseconds, so asking is free next to what it is measuring.
-        if (performance.now() >= yieldBy) {
+        // Checked every frame: `Date.now()` is tens of nanoseconds against a frame that costs
+        // tens of microseconds, so asking is free next to what it is measuring. It deliberately
+        // is not `performance.now()`: the render recorder freezes that one to video time, and a
+        // frozen clock would never reach the budget and never yield.
+        if (Date.now() >= yieldBy) {
             await yieldToUi();
-            yieldBy = performance.now() + YIELD_BUDGET_MS;
+            yieldBy = Date.now() + YIELD_BUDGET_MS;
         }
     }
 

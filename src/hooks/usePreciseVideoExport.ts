@@ -350,22 +350,37 @@ export const usePreciseVideoExport = ({
 
             // 等 3 个 rAF（Pixi 画完 + 合成器提交），但 rAF 在窗口不可见时会停摆，
             // 所以卡 2 秒就放行；窗口不可见时 capturePage 只会拿到空图，那才真的该停。
-            const settleFrames = () => new Promise<void>(resolve => {
+            // 返回值说明这一帧到底画没画出来：没画出来时调用方要把动画时间退回去。
+            const settleFrames = () => new Promise<boolean>(resolve => {
                 let settled = false;
+                let painted = false;
                 const done = () => {
                     if (settled) return;
                     settled = true;
-                    resolve();
+                    resolve(painted);
                 };
                 let remaining = 3;
                 const tick = () => {
                     remaining -= 1;
-                    if (remaining <= 0) done();
-                    else requestAnimationFrame(tick);
+                    if (remaining <= 0) {
+                        painted = true;
+                        done();
+                    } else {
+                        requestAnimationFrame(tick);
+                    }
                 };
                 requestAnimationFrame(tick);
                 window.setTimeout(done, 2000);
             });
+
+            // capturePage 卡住时主进程不会回话，finally 就永远不会跑；超时把这一帧判死，
+            // 让渲染循环走正常的失败路径（还原时钟、解锁按钮）。
+            const withCaptureTimeout = <T,>(work: Promise<T>, ms: number, what: string) => Promise.race<T>([
+                work,
+                new Promise<never>((_, reject) => {
+                    window.setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+                }),
+            ]);
 
             setExportState(prev => ({ ...prev, status: 'recording', countdown: null }));
 
@@ -415,15 +430,20 @@ export const usePreciseVideoExport = ({
                 // 推进动画时间要放在这一帧的 rAF 之前：framer/Pixi 在这一拍里把过渡画到
                 // 「视频里的这一刻」，截下来的才是正常速度的画面。
                 advanceOfflineAnimationClock();
-                await settleFrames();
+                const painted = await settleFrames();
+                if (!painted) {
+                    // rAF 停摆（窗口被完全遮住）时这一帧没有任何新画面，动画时间却已经前进；
+                    // 退回去，否则这一帧的过渡进度被静默吃掉。
+                    advanceOfflineAnimationClock(-1000 / 60);
+                }
                 if (!cancelRequestedRef.current) {
                     // 主进程截图：这一刻窗口表面就是这一帧的完整渲染结果。
-                    await electron.capturePreciseExportFrame({
+                    await withCaptureTimeout(electron.capturePreciseExportFrame({
                         dir: framesDir,
                         index: frameIndex,
                         width: preset.width,
                         height: preset.height,
-                    });
+                    }), 20000, 'capturePage');
                 }
                 // 每 500 帧复查一次临时盘：4K 长片能在中途把盘写满，
                 // 等合成时才报错等于白跑一场。

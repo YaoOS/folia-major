@@ -64,15 +64,15 @@ export const makePixiContext = async (
         powerPreference: options.powerPreference ?? 'default',
     });
     if (!context) return {};
-    let started = performance.now();
+    let started = Date.now();
     for (const name of PIXI_EXTENSIONS) {
-        if (performance.now() - started > TASK_MS) {
+        if (Date.now() - started > TASK_MS) {
             await nextTask();
             if (signal?.aborted) {
                 context.getExtension('WEBGL_lose_context')?.loseContext();
                 throw cancelled();
             }
-            started = performance.now();
+            started = Date.now();
         }
         context.getExtension(name);
     }
