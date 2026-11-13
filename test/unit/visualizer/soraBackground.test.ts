@@ -6,6 +6,7 @@ import SoraBackground from '../../../src/components/visualizer/backgrounds/sora/
 import soraEntry from '../../../src/components/visualizer/backgrounds/sora/entry';
 import { motionValue } from 'framer-motion';
 import type { AudioBands, Theme } from '../../../src/types';
+import { offlineRenderCapture } from '../../../src/stores/offlineRenderCapture';
 
 // test/unit/visualizer/soraBackground.test.ts
 
@@ -30,17 +31,24 @@ let host: HTMLDivElement;
 let frames: Map<number, FrameRequestCallback>;
 let resize: () => void;
 let disconnect: ReturnType<typeof vi.fn>;
+// 组件按 performance.now() 走时钟（渲染录制时这里会被换成虚拟时钟），所以测试的假时钟也要喂它。
+let clockNow = 0;
 const theme = { primaryColor: '#ff0000', accentColor: '#00ff00' } as Theme;
 const render = (paused: boolean, nextTheme = theme, strict = false) => act(() => {
     const component = createElement(SoraBackground, { theme: nextTheme, isDaylight: false, paused });
     root.render(strict ? createElement(StrictMode, null, component) : component);
 });
-const tick = (now: number) => act(() => {
-    const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(now);
+// rAF 参数与 performance.now() 分开喂：渲染录制期间组件必须按 performance.now()（虚拟时钟）
+// 走，而不是按 rAF 传进来的真实 timestamp。合成一个 tick 会掩盖这个区别。
+const tick = (rafNow: number, clock = rafNow) => act(() => {
+    clockNow = clock;
+    const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(rafNow);
 });
 
 beforeEach(() => {
     vi.clearAllMocks(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    clockNow = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clockNow);
     frames = new Map(); let handle = 0;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
         frames.set(++handle, callback); return handle;
@@ -54,6 +62,8 @@ beforeEach(() => {
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => {
+    offlineRenderCapture.frameDriving = false;
+    offlineRenderCapture.setActive(false);
     act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
     delete (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
 });
@@ -84,6 +94,43 @@ describe('Sora background scheduling', () => {
         render(false); tick(10000);
         expect(gpu.setUniforms.mock.calls.at(-1)?.[1].u_time).toBeCloseTo(0.1);
         tick(10100); expect(gpu.setUniforms.mock.calls.at(-1)?.[1].u_time).toBeCloseTo(0.2);
+    });
+
+    it('keeps drifting while the picture is paused for an offline render', () => {
+        // 渲染录制时播放是停的，成片里的星空得跟着视频时间走：一帧 1/60 秒，不多不少。
+        // 渲染器在暂停播放之前就把旗标立起来（见 usePreciseVideoExport），所以这里同样先立再渲染。
+        offlineRenderCapture.setActive(true);
+        render(true);
+        // rAF 的参数是真实时间（每帧差 500ms），时钟是虚拟的：u_time 只能跟时钟走。
+        tick(100, 100); tick(600, 100 + 1000 / 60); tick(1100, 100 + 2000 / 60);
+        expect(frames.size).toBe(1);
+        expect(gpu.setUniforms.mock.calls.at(-1)?.[1].u_time).toBeCloseTo(2 / 60);
+    });
+
+    it('wakes the stopped loop when the offline render starts', () => {
+        // 暂停的循环不再排下一帧；导出是靠旗标翻转让它重新开跑的，
+        // 窗口尺寸没变时 ResizeObserver 不会帮忙。
+        render(true);
+        tick(100);
+        expect(frames.size).toBe(0);
+        act(() => offlineRenderCapture.setActive(true));
+        expect(frames.size).toBe(1);
+        tick(200);
+        expect(gpu.drawBufferInfo).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not jump when the clock switches back from virtual to real', () => {
+        // 收尾时虚拟时钟停在上千秒的虚拟值上，真实时钟继续往前走；
+        // 直接相减会让星点相位瞬移一大截。切回真实时钟后单帧步长要被夹住。
+        offlineRenderCapture.setActive(true);
+        render(true);
+        tick(100, 100); tick(200, 100 + 1000 / 60);
+        const before = gpu.setUniforms.mock.calls.at(-1)?.[1].u_time as number;
+        offlineRenderCapture.setActive(false);
+        // 同一帧里旗标翻转：下一帧回到真实时钟（这里是 5000ms，比虚拟值大得多）。
+        tick(5000, 5000);
+        const after = gpu.setUniforms.mock.calls.at(-1)?.[1].u_time as number;
+        expect(after - before).toBeLessThanOrEqual(0.1 + 1e-9);
     });
 
     it('releases observers, frames and GPU resources under StrictMode', () => {

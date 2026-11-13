@@ -147,12 +147,14 @@ export const usePreciseVideoExport = ({
             return;
         }
         const plan = buildPreciseExportPlan(preset, knownDuration);
+        // 保存框的 IPC 也会 reject（窗口被关掉、主进程异常）：漏了 catch 就永远走不到下面的
+        // 清旗标，按钮自此一直 disabled 且没有任何提示。
         const saveResult = await electron.chooseVideoExportPath(
             `${(currentSong as SongResult).name?.trim() || 'folia-export'}-${preset.width}x${preset.height}-precise`,
             'mp4',
             'MP4 Video',
-        );
-        if (saveResult.canceled || !saveResult.filePath) {
+        ).catch(() => null);
+        if (!saveResult || saveResult.canceled || !saveResult.filePath) {
             runningRef.current = false;
             setExportState(idleVideoExportState());
             return;
@@ -196,7 +198,8 @@ export const usePreciseVideoExport = ({
             if (uiRestored) return;
             uiRestored = true;
             // 让位的旗标必须在把界面还回去的同一刻释放：之后画面又归实时桥接管。
-            offlineRenderCapture.active = false;
+            offlineRenderCapture.frameDriving = false;
+            offlineRenderCapture.setActive(false);
             stopOfflineAnimationClock();
             setIsPlayerChromeHidden(false);
             setIsVideoExportRecording(false);
@@ -256,6 +259,10 @@ export const usePreciseVideoExport = ({
             window.addEventListener('keydown', escapeExitListener, true);
             setIsVideoExportRecording(true);
 
+            // 先让位，再暂停：背景在「暂停」那一刻起就交给渲染循环，
+            // 否则它会按暂停停掉自己的 rAF 循环，等真正开渲时没有人再把它叫醒。
+            // 实时桥接（频谱/歌词/进度）此时还正常写，只有逐帧驱动真正开始时才让位。
+            offlineRenderCapture.setActive(true);
             pausePlayback();
             audioElement.pause();
             audioElement.loop = false;
@@ -314,9 +321,10 @@ export const usePreciseVideoExport = ({
             // 截成 JPEG。录出来的每一帧都是完整渲染的整帧。音频保持静音暂停——播放根本没在跑。
             audioElement.muted = true;
             // 从这一帧起，时钟与频段由本循环独占：实时桥接让位，否则两边逐帧互相覆盖，
-            // 录出来的频谱会来回闪、歌词会在两行之间跳。
-            offlineRenderCapture.active = true;
+            // 录出来的频谱会来回闪、歌词会在两行之间跳。（背景的让位在暂停前就立好了，
+            // 这里的旗标只管实时桥接——准备阶段的界面还得正常显示。）
             // 动画时间也归渲染循环：真实时间下一帧要走 80–300ms，歌词过渡会被压缩成两三帧。
+            offlineRenderCapture.frameDriving = true;
             startOfflineAnimationClock();
             const totalFrames = plan.totalFrames;
             const writeSpectrumAt = (timeSec: number) => {

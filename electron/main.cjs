@@ -8009,6 +8009,18 @@ const isInsideDir = (candidate, root) => {
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 };
+/**
+ * 渲染录制期间不许 Chromium 把窗口降频：用户开渲之后多半会切走干活，
+ * 窗口一旦被遮挡，rAF 会被停掉，背景与可视化器整场冻住（成片只有频谱在动）。
+ */
+const setExportPaintHold = (win, hold) => {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.setBackgroundThrottling(!hold);
+  } catch {
+    // 老版本没有这个方法就当没这回事，别把导出带崩。
+  }
+};
 /** 容器/编码不兼容（flac 进 mp4 这类）才算音轨问题，其它错误不该被降级掩盖。 */
 const isAudioMuxFailure = (error) => {
   const text = `${error?.message || ''}`.toLowerCase();
@@ -8057,6 +8069,7 @@ ipcMain.handle('precise-video-export-frames-dir', async (event) => {
   const dir = path.join(framesRootDir(), `${Date.now()}-${process.pid}`);
   await fsp.mkdir(dir, { recursive: true });
   activePreciseFramesDir = dir;
+  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), true);
   activeFramesBytes = 0;
   activeFramesCount = 0;
   return { dir };
@@ -8151,6 +8164,8 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   if (!status.available || !status.path) {
     throw new Error('Full ffmpeg is not available.');
   }
+  // 帧已经全部落盘，编码期让窗口恢复正常降频策略。
+  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
   const framesDir = typeof payload?.framesDir === 'string' ? payload.framesDir : '';
   const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : '';
   if (!framesDir || !outputPath) {
@@ -8279,6 +8294,7 @@ ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
     activePreciseFramesDir = null;
     activeFramesBytes = 0;
     activeFramesCount = 0;
+    setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
   }
   return true;
 });
