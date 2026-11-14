@@ -8,12 +8,15 @@ const { createSenderGuardedHandler } = require('../ipcAccessGuard.cjs');
 /** Largest picture handed back, per side: a few colours are all a scene reads from it. */
 const MAX_SIDE = 64;
 
-const createSceneScreenHost = ({ ipcMain, isTrusted }) => {
+const createSceneScreenHost = ({ ipcMain, isTrusted, isExporting = () => false }) => {
     ipcMain.handle('scene-screen-capture', createSenderGuardedHandler({
         channel: 'scene-screen-capture',
         isTrusted,
         onUntrusted: () => null,
         handler: async (event, request) => {
+            // 渲染录制期间每一帧已经要一次合成器回读（80–300ms）：场景再插一次同源回读会把单帧
+            // 拖得更长，而且读到的只是上一帧的旧画面。导出期间直接不给，场景保持上一次光照。
+            if (isExporting()) return null;
             const { x, y, width, height, outWidth, outHeight } = request ?? {};
             if (![x, y, width, height, outWidth, outHeight].every(Number.isFinite)) return null;
             if (width < 1 || height < 1 || outWidth < 1 || outHeight < 1 || outWidth > MAX_SIDE || outHeight > MAX_SIDE) return null;

@@ -105,7 +105,8 @@ export default function WindowControls({
             className={remoteBtnClass}
             title={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
             aria-label={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
-            aria-pressed={isPreciseVideoRecording}
+            aria-busy={isPreciseVideoRecording}
+            aria-disabled={isPreciseVideoRecording}
             tabIndex={remoteControlVisible ? 0 : -1}
             disabled={isPreciseVideoRecording}
             onClick={onPreciseRecordVideo}

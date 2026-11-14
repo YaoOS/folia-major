@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useReducedMotionFor } from '../../../hooks/useReducedMotionFor';
+import { offlineRenderCapture } from '../../../stores/offlineRenderCapture';
 import { selectDisplaySong, selectIsShowingTail, usePlaybackStore } from '../../../stores/usePlaybackStore';
 import type { DualTheme } from '../../../types';
 import { DEFAULT_VISUALIZER_BACKGROUND_MODE } from '../../../types/visualizerModes';
@@ -233,8 +234,14 @@ const SceneStage: React.FC<{ definition: SceneDefinition; rendererProps: Rendere
 
         let previous: SceneSignalSnapshot | null = null;
         let lastNow = 0;
-        const tick = (nowMs: number) => {
+        const tick = () => {
             frameRequest = requestAnimationFrame(tick);
+            // 时间读 performance.now 而不是 rAF 的 timestamp：渲染录制时它被换成虚拟时钟
+            // （src/utils/offlineAnimationClock.ts，一帧视频走 16.67ms），而 rAF 的时间戳始终是真实
+            // 挂钟——用它算 dt，场景在成片里会按真实时间 6 倍速跳。用真实时钟时两者同源，没有差别。
+            const nowMs = performance.now();
+            // 渲染录制时画面是暂停的，但动画时间必须跟着视频走，不能在 paused 时归零。
+            const recording = offlineRenderCapture.frameDriving;
             const elapsed = lastNow ? (nowMs - lastNow) / 1000 : 0;
             lastNow = nowMs;
             const snapshot = signals.step();
@@ -252,7 +259,7 @@ const SceneStage: React.FC<{ definition: SceneDefinition; rendererProps: Rendere
             previous = snapshot;
             try {
                 const frameStart = performance.now();
-                runtime?.frame({ dt: snapshot.paused ? 0 : Math.min(MAX_FRAME_DT, elapsed), now: nowMs / 1000 });
+                runtime?.frame({ dt: snapshot.paused && !recording ? 0 : Math.min(MAX_FRAME_DT, elapsed), now: nowMs / 1000 });
                 if (!shown) {
                     slowestFrame = Math.max(slowestFrame, performance.now() - frameStart);
                     if (!('firstFrame' in startup)) mark('firstFrame');

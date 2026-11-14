@@ -14,6 +14,7 @@ import {
     CLICK_THROUGH_UNLOCK_HOTSPOT,
     isWithinClickThroughUnlockHotspot,
     resolveWindowControlsExtent,
+    WINDOW_CONTROL_BUTTON_WIDTH,
 } from '../../../src/utils/clickThroughUnlockHotspot';
 
 // test/unit/utils/clickThroughUnlockHotspot.test.ts
@@ -77,12 +78,15 @@ describe('click-through unlock hotspot', () => {
 
     // The main process polls the cursor on macOS. Wherever AppShell puts the lock and the media
     // buttons, the rectangle it polls has to cover them, or the lock shows up beside the hotspot
-    // and hides again when the cursor moves onto it.
+    // and hides again when the cursor moves onto it. The record button is another 44px window
+    // button, so the row moves in by 44px whenever it is drawn.
     it.each(
-        [true, false].flatMap(nativeTrafficLights => (['left', 'right'] as const).flatMap(side => [true, false].map(hasFullscreenButton => ({ nativeTrafficLights, side, hasFullscreenButton })))),
-    )('covers the lock and the media buttons in the main process: %o', ({ nativeTrafficLights, side, hasFullscreenButton }) => {
+        [true, false].flatMap(nativeTrafficLights => (['left', 'right'] as const).flatMap(side => [true, false].flatMap(hasFullscreenButton => [true, false].map(hasRecordButton => ({ nativeTrafficLights, side, hasFullscreenButton, hasRecordButton }))))),
+    )('covers the lock and the media buttons in the main process: %o', ({ nativeTrafficLights, side, hasFullscreenButton, hasRecordButton }) => {
         const hotspot = resolveUnlockHotspot(CLICK_THROUGH_UNLOCK_HOTSPOT, { nativeTrafficLights, side });
-        const lockStart = resolveWindowControlsExtent({ hasFullscreenButton, nativeTrafficLights, side }) + CLICK_THROUGH_UNLOCK_BUTTON_GAP;
+        const extent = (fullscreen: boolean) => resolveWindowControlsExtent({ hasFullscreenButton: fullscreen, nativeTrafficLights, side })
+            + (hasRecordButton ? WINDOW_CONTROL_BUTTON_WIDTH : 0);
+        const lockStart = extent(hasFullscreenButton) + CLICK_THROUGH_UNLOCK_BUTTON_GAP;
         const mediaEnd = lockStart + CLICK_THROUGH_UNLOCK_BUTTON_WIDTH + CLICK_THROUGH_MEDIA_CONTROLS_GAP + CLICK_THROUGH_MEDIA_CONTROLS_WIDTH;
         const inside = (fromEdge: number) => isCursorInsideUnlockHotspot({
             bounds: { x: 0, y: 0, width: VIEWPORT_WIDTH },
@@ -94,9 +98,11 @@ describe('click-through unlock hotspot', () => {
         for (let fromEdge = lockStart; fromEdge <= mediaEnd; fromEdge += 1) {
             expect(inside(fromEdge)).toBe(true);
         }
-        // The buttons that are always drawn (and the traffic lights on the left) stay outside it;
-        // the hotspot is one rectangle for both layouts, so with the fullscreen button drawn it reaches over the button next to the lock.
-        expect(inside(resolveWindowControlsExtent({ hasFullscreenButton: false, nativeTrafficLights, side }) - 1)).toBe(false);
+        // The buttons that are always drawn stay outside it; the hotspot is one rectangle for every
+        // layout, so it reaches over the buttons that may sit next to the lock (fullscreen, record).
+        if (!hasRecordButton) {
+            expect(inside(extent(false) - 1)).toBe(false);
+        }
     });
 
     it('keeps clear of the caption buttons of a maximized window underneath', () => {

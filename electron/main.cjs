@@ -2695,11 +2695,12 @@ let wallpaperModeRelaunchTimer = null;
 let wallpaperModeRelaunchGeneration = 0;
 const x11WallpaperWindows = new WeakSet();
 // Must match CLICK_THROUGH_UNLOCK_HOTSPOT in src/utils/clickThroughUnlockHotspot.ts (the renderer
-// runs the same hit test on mousemove). The width covers the unlock button both at right-[180px]
-// and at right-[224px] (titlebar showing the fullscreen button), plus the media buttons that come
-// up to its left while click-through is on.
+// runs the same hit test on mousemove). The width covers the unlock button and the media buttons
+// that come up to its left while click-through is on, in every titlebar layout: window buttons
+// left or right, with or without the fullscreen and record buttons (each extra button shifts the
+// row 44px further in).
 const MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT = {
-  width: 172,
+  width: 224,
   height: 40,
   rightInset: 176,
   topInset: 4,
@@ -3014,7 +3015,11 @@ createAcousticsHost({
   getCacheDir: () => path.join(app.getPath('userData'), 'scene-acoustics'),
 });
 // A small picture of a scene's screen, which lights the scene (window.electron.sceneScreen). See electron/scenes/screenCapture.cjs.
-createSceneScreenHost({ ipcMain, isTrusted: (event) => isTrustedMainWindowContents(event.sender) });
+createSceneScreenHost({
+  ipcMain,
+  isTrusted: (event) => isTrustedMainWindowContents(event.sender),
+  isExporting: () => exportPaintHold,
+});
 
 function buildPlaybackSyncBridgeStatus() {
   return {
@@ -6080,6 +6085,9 @@ function createWindow(options = {}) {
   win.webContents.on('render-process-gone', (_event, details) => {
     // Whatever ended it, the page that may have been stuck is gone.
     noteWindowNotStuck(win);
+    // 渲染进程崩掉时导出的 finally 永远不会跑，把「导出按住节流」的旗标交回去；
+    // 窗口重建时 attach() 会按设置重算，这里只清旗标，不碰这个已经没了的窗口。
+    exportPaintHold = false;
     if (win.__reopeningWithoutMods) {
       // Ended on purpose by offerReopenWithoutMods, which loads the page again itself.
       win.__reopeningWithoutMods = false;
@@ -6151,6 +6159,8 @@ function createWindow(options = {}) {
       // setWindowButtonVisibility 只在 macOS 且窗口带红绿灯时有意义。
     }
   }
+  // 新窗口从「没有导出在跑」开始：上一个窗口的导出若崩在半路，旗标会把后台节流开关永久按死。
+  exportPaintHold = false;
   backgroundThrottling.attach(win);
   ensureTray();
   setMainWindowSkipTaskbarEnabled(mainWindowSkipTaskbarEnabled);
@@ -8324,18 +8334,12 @@ const isInsideDir = (candidate, root) => {
  */
 const setExportPaintHold = (win, hold) => {
   exportPaintHold = hold;
-  if (!hold) {
-    // 交回给「后台节流」开关：先按开关重算，再照结果重设一次（前面绕过它直接关过节流）。
-    backgroundThrottling.refresh();
-    backgroundThrottling.reapply();
-    return;
-  }
-  if (!win || win.isDestroyed()) return;
-  try {
-    win.webContents.setBackgroundThrottling(false);
-  } catch {
-    // 老版本没有这个方法就当没这回事，别把导出带崩。
-  }
+  // 两个方向都走一遍开关，而不是自己调 setBackgroundThrottling：
+  // 开关自己知道 applied 该是多少，也会把 active 广播给渲染层。绕开它直接关掉节流，
+  // 渲染层仍以为「后台节流开着」，导出中窗口被遮挡就会被判成 held，歌词与频谱整场冻住。
+  if (win && win.isDestroyed()) return;
+  backgroundThrottling.refresh();
+  backgroundThrottling.reapply();
 };
 /** 容器/编码不兼容（flac 进 mp4 这类）才算音轨问题，其它错误不该被降级掩盖。 */
 const isAudioMuxFailure = (error) => {
@@ -8481,7 +8485,6 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
     throw new Error('Full ffmpeg is not available.');
   }
   // 帧已经全部落盘，编码期让窗口恢复正常降频策略。
-  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
   const framesDir = typeof payload?.framesDir === 'string' ? payload.framesDir : '';
   const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : '';
   if (!framesDir || !outputPath) {
@@ -8496,6 +8499,8 @@ ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => 
   }
   // 音源只能是本进程写进临时目录的那一份：前缀比较会被 `...-x\` 这种同胞目录骗过。
   const audioInput = isInsideDir(payload?.audioInput, audioTempRootDir()) ? payload.audioInput : null;
+  // 参数都认下来了才交回节流：非法请求不该先把窗口的降频策略改回去再抛错。
+  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
   const frameOptions = {
     framesDir,
     audioInput,
