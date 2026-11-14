@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Maximize, Minimize, Minus, Radio, Square, X, CircleDot, Clapperboard } from 'lucide-react';
+import { Clapperboard, Copy, Maximize, Minimize, Minus, Radio, Square, X } from 'lucide-react';
 import { usePlayerChromeSettingsStore } from '../stores/usePlayerChromeSettingsStore';
+import { useNativeTrafficLights } from '../hooks/useNativeTrafficLights';
 
 export default function WindowControls({
+    side = 'right',
     revealed,
     isDaylight = false,
     isMainWindowClickThroughEnabled = false,
@@ -11,12 +13,12 @@ export default function WindowControls({
     onPreciseRecordVideo,
     isPreciseVideoRecording = false,
 }: {
+    side?: 'left' | 'right';
     revealed: boolean;
     isDaylight?: boolean;
     isMainWindowClickThroughEnabled?: boolean;
     hideFullscreenButton: boolean;
-    /** 给了才显示录制按钮；录制期间整窗点击穿透，按钮本来也点不到。 */
-    /** 精确录制（慢录+ffmpeg 合成）：完整版 ffmpeg 可用时才由 App 传入。 */
+    /** 渲染录制：逐帧离线渲染 + ffmpeg 合成，慢但绝不掉帧。 */
     onPreciseRecordVideo?: () => void;
     isPreciseVideoRecording?: boolean;
 }) {
@@ -24,6 +26,8 @@ export default function WindowControls({
     const [isMaximized, setIsMaximized] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const useNativeMacFullscreenButton = usePlayerChromeSettingsStore(state => state.useNativeMacFullscreenButton);
+    // 窗口带系统红绿灯时，最小化/最大化/关闭由系统接管，这里只剩遥控和全屏。
+    const nativeTrafficLights = useNativeTrafficLights();
     const electron = window.electron;
     const isMac = electron?.platform === 'darwin';
     const usesNativeFullscreen = isMac && (useNativeMacFullscreenButton || isFullscreen);
@@ -85,6 +89,84 @@ export default function WindowControls({
             : 'pointer-events-none opacity-0 -translate-y-1'
     }`;
 
+    const remoteControl = (
+        <button
+            className={remoteBtnClass}
+            title={t('ui.remoteControl')}
+            tabIndex={remoteControlVisible ? 0 : -1}
+            onClick={() => void electron.openRemoteControl?.()}
+        >
+            <Radio size={15} />
+        </button>
+    );
+    // 录制只留这一颗按钮：渲染录制跑起来后按钮置灰，连按 3 次 Esc 中断。
+    const recordControl = onPreciseRecordVideo ? (
+        <button
+            className={remoteBtnClass}
+            title={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+            aria-label={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+            aria-pressed={isPreciseVideoRecording}
+            tabIndex={remoteControlVisible ? 0 : -1}
+            disabled={isPreciseVideoRecording}
+            onClick={onPreciseRecordVideo}
+        >
+            <Clapperboard size={15} className={isPreciseVideoRecording ? 'animate-pulse text-amber-500' : undefined} />
+        </button>
+    ) : null;
+    const fullscreenControl = hideFullscreenButton ? null : (
+        <button
+            className={btnClass}
+            tabIndex={standardControlsVisible ? 0 : -1}
+            title={t(isFullscreen ? 'ui.exitFullscreen' : 'ui.enterFullscreen')}
+            aria-label={t(isFullscreen ? 'ui.exitFullscreen' : 'ui.enterFullscreen')}
+            onClick={() => void electron.toggleFullscreenWindow()}
+        >
+            {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
+        </button>
+    );
+    const minimizeControl = (
+        <button
+            className={btnClass}
+            tabIndex={standardControlsVisible ? 0 : -1}
+            onClick={() => electron.minimizeWindow()}
+        >
+            <Minus size={16} />
+        </button>
+    );
+    const maximizeControl = (
+        <button
+            className={btnClass}
+            tabIndex={standardControlsVisible ? 0 : -1}
+            title={t(usesNativeFullscreen
+                ? isExpanded ? 'ui.exitFullscreen' : 'ui.enterFullscreen'
+                : isExpanded ? 'ui.restoreWindow' : 'ui.maximizeWindow')}
+            aria-label={t(usesNativeFullscreen
+                ? isExpanded ? 'ui.exitFullscreen' : 'ui.enterFullscreen'
+                : isExpanded ? 'ui.restoreWindow' : 'ui.maximizeWindow')}
+            onClick={async () => {
+                if (usesNativeFullscreen) {
+                    await electron.toggleFullscreenWindow();
+                } else {
+                    await electron.toggleMaximizeWindow();
+                    setIsMaximized(await electron.isWindowMaximized());
+                }
+            }}
+        >
+            {usesNativeFullscreen
+                ? isExpanded ? <Minimize size={13} /> : <Maximize size={13} />
+                : isExpanded ? <Copy size={13} /> : <Square size={13} />}
+        </button>
+    );
+    const closeControl = (
+        <button
+            className={closeBtnClass}
+            tabIndex={standardControlsVisible ? 0 : -1}
+            onClick={() => electron.closeWindow()}
+        >
+            <X size={16} />
+        </button>
+    );
+
     return (
         <div
             className={`flex h-full ${isMac ? '[&_svg]:translate-y-1' : ''} ${isDaylight ? 'text-zinc-800' : 'text-[var(--text-primary)]'}`}
@@ -93,74 +175,9 @@ export default function WindowControls({
                 pointerEvents: 'none',
             } as React.CSSProperties}
         >
-            <button
-                className={remoteBtnClass}
-                title={t('ui.remoteControl')}
-                tabIndex={remoteControlVisible ? 0 : -1}
-                onClick={() => void electron.openRemoteControl?.()}
-            >
-                <Radio size={15} />
-            </button>
-            {onPreciseRecordVideo && (
-                <button
-                    className={remoteBtnClass}
-                    title={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
-                    aria-label={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
-                    aria-pressed={isPreciseVideoRecording}
-                    tabIndex={remoteControlVisible ? 0 : -1}
-                    disabled={isPreciseVideoRecording}
-                    onClick={onPreciseRecordVideo}
-                >
-                    <Clapperboard size={15} className={isPreciseVideoRecording ? 'animate-pulse text-amber-500' : undefined} />
-                </button>
-            )}
-            {!hideFullscreenButton && (
-                <button
-                    className={btnClass}
-                    tabIndex={standardControlsVisible ? 0 : -1}
-                    title={t(isFullscreen ? 'ui.exitFullscreen' : 'ui.enterFullscreen')}
-                    aria-label={t(isFullscreen ? 'ui.exitFullscreen' : 'ui.enterFullscreen')}
-                    onClick={() => void electron.toggleFullscreenWindow()}
-                >
-                    {isFullscreen ? <Minimize size={13} /> : <Maximize size={13} />}
-                </button>
-            )}
-            <button
-                className={btnClass}
-                tabIndex={standardControlsVisible ? 0 : -1}
-                onClick={() => electron.minimizeWindow()}
-            >
-                <Minus size={16} />
-            </button>
-            <button
-                className={btnClass}
-                tabIndex={standardControlsVisible ? 0 : -1}
-                title={t(usesNativeFullscreen
-                    ? isExpanded ? 'ui.exitFullscreen' : 'ui.enterFullscreen'
-                    : isExpanded ? 'ui.restoreWindow' : 'ui.maximizeWindow')}
-                aria-label={t(usesNativeFullscreen
-                    ? isExpanded ? 'ui.exitFullscreen' : 'ui.enterFullscreen'
-                    : isExpanded ? 'ui.restoreWindow' : 'ui.maximizeWindow')}
-                onClick={async () => {
-                    if (usesNativeFullscreen) {
-                        await electron.toggleFullscreenWindow();
-                    } else {
-                        await electron.toggleMaximizeWindow();
-                        setIsMaximized(await electron.isWindowMaximized());
-                    }
-                }}
-            >
-                {usesNativeFullscreen
-                    ? isExpanded ? <Minimize size={13} /> : <Maximize size={13} />
-                    : isExpanded ? <Copy size={13} /> : <Square size={13} />}
-            </button>
-            <button
-                className={closeBtnClass}
-                tabIndex={standardControlsVisible ? 0 : -1}
-                onClick={() => electron.closeWindow()}
-            >
-                <X size={16} />
-            </button>
+            {side === 'left'
+                ? <>{!nativeTrafficLights && <>{closeControl}{minimizeControl}{maximizeControl}</>}{fullscreenControl}{recordControl}{remoteControl}</>
+                : <>{remoteControl}{recordControl}{fullscreenControl}{!nativeTrafficLights && <>{minimizeControl}{maximizeControl}{closeControl}</>}</>}
         </div>
     );
 }
