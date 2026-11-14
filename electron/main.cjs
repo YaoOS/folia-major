@@ -2653,11 +2653,14 @@ let mainWindowClickThroughUnlockHover = false;
 let mainWindowClickThroughUnlockHoverTimer = null;
 let mainWindowSkipTaskbarEnabled = false;
 let videoExportWindowRestoreState = null;
+// 渲染录制期间强行把窗口留在非节流状态（见 setExportPaintHold）。
+let exportPaintHold = false;
 // The 后台节流 switch; refresh() wherever one of its stand-down reasons can change.
 const backgroundThrottling = createBackgroundThrottling({
   isEnabled: () => readStoredBoolean(BACKGROUND_THROTTLING_SETTING_KEY, false),
   getStandDownReason: () => {
     if (isWallpaperModeEnabled()) return 'wallpaper mode';
+    if (exportPaintHold) return 'precise video export';
     if (videoExportWindowRestoreState) return 'video export';
     if (obsBrowserSourceClients.size > 0) return 'OBS browser source';
     return null;
@@ -8320,9 +8323,16 @@ const isInsideDir = (candidate, root) => {
  * 窗口一旦被遮挡，rAF 会被停掉，背景与可视化器整场冻住（成片只有频谱在动）。
  */
 const setExportPaintHold = (win, hold) => {
+  exportPaintHold = hold;
+  if (!hold) {
+    // 交回给「后台节流」开关：先按开关重算，再照结果重设一次（前面绕过它直接关过节流）。
+    backgroundThrottling.refresh();
+    backgroundThrottling.reapply();
+    return;
+  }
   if (!win || win.isDestroyed()) return;
   try {
-    win.webContents.setBackgroundThrottling(!hold);
+    win.webContents.setBackgroundThrottling(false);
   } catch {
     // 老版本没有这个方法就当没这回事，别把导出带崩。
   }
