@@ -4,16 +4,18 @@
 // same rectangle (`MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT` in electron/main.cjs), so the two
 // constants must stay identical.
 //
-// The unlock button sits at `right-[180px]` normally and at `right-[224px]` while the titlebar shows
-// the fullscreen button (AppShell). It is 28px wide (`w-7`). The hotspot has to cover both spots,
-// otherwise the button is revealed beside the hotspot and moving onto it drops the unlock again.
+// The unlock button sits `titlebarEdge` at `extent + 4px` (AppShell) and is 28px wide (`w-7`).
 // The media buttons to its left (ClickThroughMediaControls, #471) come up with it, so the hotspot
-// reaches over them as well: an 86px group at `right-[214px]`, or `right-[258px]` with fullscreen.
-// It only grows leftward: its right edge stays 176px in, clear of the caption buttons (about 138px
-// on Windows) of a maximized window underneath, which would otherwise land on these buttons.
+// reaches over them as well: an 86px group 34px further in. One rectangle covers every layout
+// (window buttons left or right, with or without the fullscreen and record buttons), so it only
+// grows leftward: its right edge stays 176px in, clear of the caption buttons (about 138px on
+// Windows) of a maximized window underneath, which would otherwise land on these buttons.
 
+// The width has to reach past the unlock button and the media group wherever AppShell puts them.
+// The record button (`渲染录制`) is another 44px window button, so the row starts 44px further in
+// than the caption buttons alone: the hotspot spans 224px to stay over both the lock and the group.
 export const CLICK_THROUGH_UNLOCK_HOTSPOT = {
-    width: 172,
+    width: 224,
     height: 40,
     rightInset: 176,
     topInset: 4,

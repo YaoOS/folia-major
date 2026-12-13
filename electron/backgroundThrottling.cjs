@@ -65,7 +65,20 @@ function createBackgroundThrottling({ isEnabled, getStandDownReason }) {
     refresh();
   };
 
-  return { attach, refresh, getState: readState };
+  // 强制照当前应有的值重设一次。渲染录制那段会直接关掉节流（成片要逐帧截图，窗口被遮挡也不能停 rAF），
+  // 交回时 applied 没变、refresh() 不会动作，得靠这个把窗口恢复成设置要求的那个值。
+  const reapply = () => {
+    if (!window || window.isDestroyed()) {
+      return;
+    }
+    try {
+      window.webContents.setBackgroundThrottling(applied);
+    } catch {
+      // 窗口正在销毁就当没这回事。
+    }
+  };
+
+  return { attach, refresh, reapply, getState: readState };
 }
 
 module.exports = { BACKGROUND_THROTTLING_SETTING_KEY, createBackgroundThrottling };

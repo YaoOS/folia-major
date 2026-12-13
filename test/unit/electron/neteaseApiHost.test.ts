@@ -20,6 +20,11 @@ class FakeWorker extends EventEmitter {
     postMessage(message: any) {
         this.posted.push(message);
     }
+
+    /** 开线程时先发的那条内置音源设置同步不算请求，断言只看真正的请求。 */
+    get requests(): any[] {
+        return this.posted.filter(message => message.type !== 'audio-unblock-config');
+    }
 }
 
 const createHost = (overrides: Record<string, unknown> = {}) => {
@@ -49,7 +54,7 @@ describe('Netease API host', () => {
         const started = host.start({ host: '127.0.0.1' });
 
         expect(workers).toHaveLength(1);
-        const [message] = workers[0].posted;
+        const [message] = workers[0].requests;
         expect(message).toMatchObject({ type: 'start', host: '127.0.0.1' });
         workers[0].emit('message', { type: 'result', id: message.id, ok: true, value: { port: 4321 } });
 
@@ -60,7 +65,7 @@ describe('Netease API host', () => {
         const { host, workers } = createHost();
         const started = host.start({ host: '127.0.0.1' });
         const failure = new Error('xeapi public key response missing sk');
-        workers[0].emit('message', { type: 'result', id: workers[0].posted[0].id, ok: false, error: failure });
+        workers[0].emit('message', { type: 'result', id: workers[0].requests[0].id, ok: false, error: failure });
 
         await expect(started).rejects.toBe(failure);
     });
@@ -70,7 +75,7 @@ describe('Netease API host', () => {
         const { host, workers } = createHost();
         const started = host.start({ host: '127.0.0.1' });
         const failure = new Error('getaddrinfo ENOTFOUND interface.music.163.com');
-        workers[0].emit('message', { type: 'result', id: workers[0].posted[0].id, ok: false, error: failure, offline: true });
+        workers[0].emit('message', { type: 'result', id: workers[0].requests[0].id, ok: false, error: failure, offline: true });
 
         await expect(started).rejects.toMatchObject({ message: failure.message, offline: true });
     });
@@ -79,12 +84,12 @@ describe('Netease API host', () => {
         const { host, workers } = createHost();
         host.preload();
         const first = host.start({ host: '127.0.0.1' });
-        workers[0].emit('message', { type: 'result', id: workers[0].posted[0].id, ok: false, error: new Error('no route') });
+        workers[0].emit('message', { type: 'result', id: workers[0].requests[0].id, ok: false, error: new Error('no route') });
         await expect(first).rejects.toThrow('no route');
 
         const second = host.start({ host: '127.0.0.1' });
         expect(workers).toHaveLength(1);
-        workers[0].emit('message', { type: 'result', id: workers[0].posted[1].id, ok: true, value: { port: 2 } });
+        workers[0].emit('message', { type: 'result', id: workers[0].requests[1].id, ok: true, value: { port: 2 } });
         await expect(second).resolves.toEqual({ port: 2 });
     });
 
@@ -92,14 +97,14 @@ describe('Netease API host', () => {
         const { host, workers } = createHost();
         const started = host.start({ host: '127.0.0.1' });
         const asked = host.diagnostics();
-        const [startMessage, diagnosticsMessage] = workers[0].posted;
+        const [startMessage, diagnosticsMessage] = workers[0].requests;
         expect(startMessage).toMatchObject({ type: 'start' });
         expect(diagnosticsMessage).toMatchObject({ type: 'diagnostics' });
         let startSettled = false;
         started.then(() => { startSettled = true; }, () => { startSettled = true; });
 
         // The request made second is answered first: it gets its own answer, and the start still waits.
-        const snapshot = { capturedAt: 5, startup: {}, network: { interfaces: [], globalIpv6Count: 0 }, requests: [] };
+        const snapshot = { capturedAt: 5, startup: {}, network: { interfaces: [], globalIpv6Count: 0 }, audioUnblock: null, requests: [] };
         workers[0].emit('message', { type: 'result', id: diagnosticsMessage.id, ok: true, value: snapshot });
         await expect(asked).resolves.toBe(snapshot);
         expect(startSettled).toBe(false);
@@ -143,7 +148,7 @@ describe('Netease API host', () => {
 
         void host.start({ host: '127.0.0.1' });
         expect(workers).toHaveLength(2);
-        expect(workers[1].posted[0]).toMatchObject({ type: 'start', host: '127.0.0.1' });
+        expect(workers[1].requests[0]).toMatchObject({ type: 'start', host: '127.0.0.1' });
     });
 
     it("passes an uncaught exception of the worker to the caller's handler", () => {
@@ -160,14 +165,14 @@ describe('Netease API host', () => {
         const { host, workers } = createHost();
 
         const empty = await host.diagnostics();
-        expect(empty).toEqual({ startup: [], login: null, identity: null, connections: [] });
+        expect(empty).toEqual({ startup: [], login: null, identity: null, audioUnblock: null, connections: [] });
         expect(workers).toHaveLength(0);
 
         host.preload();
         const asked = host.diagnostics();
-        const [message] = workers[0].posted;
+        const [message] = workers[0].requests;
         expect(message).toMatchObject({ type: 'diagnostics' });
-        const snapshot = { startup: [], login: { capturedAt: 5, startup: {}, requests: [] }, identity: null, connections: [] };
+        const snapshot = { startup: [], login: { capturedAt: 5, startup: {}, requests: [] }, identity: null, audioUnblock: null, connections: [] };
         workers[0].emit('message', { type: 'result', id: message.id, ok: true, value: snapshot });
 
         await expect(asked).resolves.toBe(snapshot);

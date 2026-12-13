@@ -44,6 +44,8 @@ export const SETTINGS_ANCHOR_DEFINITIONS = {
     audioOutputSettings: { section: 'playback' },
     lyrics: { section: 'lyrics' },
     scrobbleSettings: { section: 'integration' },
+    // pages/IntegrationPage：内置音源（网易云的第三方音源替换），桌面应用独有。
+    neteaseUnblock: { section: 'integration' },
 
     // pages/hifi/ on pages/PlaybackPage (desktop app only); the mpv output group only while mpv is the engine.
     hifiEngine: { section: 'playback' },

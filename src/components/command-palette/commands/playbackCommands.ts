@@ -1,5 +1,5 @@
 import { PlayerState } from '../../../types';
-import { Heart, ListX, Pause, Piano, Play, Repeat, Shuffle, SkipBack, SkipForward, Star, Undo2, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { Clapperboard, Heart, ListX, Pause, Piano, Play, Repeat, Shuffle, SkipBack, SkipForward, Star, Undo2, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { executeModeCommand } from './executeModeCommand';
 import { queueCommand } from './queueCommand';
 import { volumeCommand } from './volumeCommand';
@@ -47,6 +47,21 @@ export const playbackCommands: CommandPaletteCommand[] = [
     createReplayGainCommand('track', 'ReplayGain: Track mode', 'Apply per-track ReplayGain adjustment', ['replaygain track', 'track gain', 'single track gain', '单曲增益', '单曲 replaygain']),
     createReplayGainCommand('album', 'ReplayGain: Album mode', 'Apply album ReplayGain adjustment', ['replaygain album', 'album gain', '专辑增益', '专辑 replaygain']),
     createReplayGainCommand('auto', 'ReplayGain: Smart balance', 'Measure each song’s loudness and turn the loud ones down to match', ['volume balance', 'loudness normalization', 'replaygain auto', '智能平衡', '音量平衡', '响度平衡']),
+    {
+        id: 'playback-record-video-precise',
+        group: 'playback',
+        title: 'Render video',
+        description: 'Renders every frame offline at 60fps and assembles the file with ffmpeg: no dropped frames, slower than real time',
+        keywords: ['render', 'offline render', 'frame by frame', '60fps', '渲染录制', '离线渲染', '逐帧'],
+        icon: Clapperboard,
+        execute: (_input, context) => {
+            if (!context.playback.startPreciseVideoRecording) {
+                return false;
+            }
+            context.playback.startPreciseVideoRecording();
+            return true;
+        },
+    },
     {
         id: 'playback-equalizer',
         // It opens the controls panel tab to reach the equalizer, so it needs the player surface.

@@ -15,6 +15,7 @@ import {
     type TemperaSceneView,
 } from './temperaSceneBuilder';
 import { PixiSceneCache } from '../pixiSceneCache';
+import { isVisualizerRenderable } from '../visualizerRenderVisibility';
 import { PixiSongSwap } from '../pixiSongSwap';
 import { loadPixi } from '../pixi/loadPixi';
 import { linkPixiPrograms } from '../pixi/pixiProgramLinks';
@@ -262,7 +263,9 @@ export class TemperaPixiRuntime {
         this.app.canvas.style.cssText = 'width:100%;height:100%;display:block';
         this.app.ticker.add(this.renderFrame);
         this.resizeObserver = new ResizeObserver(() => {
-            if (this.destroyed || !this.resizeToHost()) return;
+            // 隐藏期间的尺寸变化（归零）不重建场景：那时画出来也没人看，重建一次很贵。
+            if (this.destroyed || !isVisualizerRenderable(this.options.host)) return;
+            if (!this.resizeToHost()) return;
             if (this.options.paused) this.renderOnce();
         });
         this.resizeObserver.observe(this.options.host);
@@ -436,6 +439,8 @@ export class TemperaPixiRuntime {
 
     private renderFrame = () => {
         if (this.destroyed) return;
+        // 被切走的后台页 / 隐藏的容器里不画：Pixi 的 ticker 不会因为 CSS 隐藏而停下。
+        if (!isVisualizerRenderable(this.options.host)) return;
         const time = this.options.currentTime.get();
         // Advanced before the paragraph lookup so a cut lands on this frame's scene selection
         // instead of leaving one frame of the outgoing program on the incoming one.

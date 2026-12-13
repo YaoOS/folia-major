@@ -8,14 +8,15 @@ import { Stepper } from './shell/Stepper';
 
 // src/components/panelTab/LyricTimelineOffsetControl.tsx
 // One row of the song's tab: how many milliseconds the playing song's lyrics are moved, in steps of
-// 250 or typed, and a button that puts it back to 0.
+// 125 or typed, and a button that puts it back to 0.
 
 type LyricTimelineOffsetControlProps = {
     offsetMs: number;
     onOffsetChange: (offsetMs: number) => void;
 };
 
-const STEP_MS = 250;
+// 125ms：一次点击大约是半行字的位移，比 250ms 好对齐，细调时也不用连点两下。
+const STEP_MS = 125;
 
 
 const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
@@ -45,6 +46,13 @@ const LyricTimelineOffsetControl: React.FC<LyricTimelineOffsetControlProps> = ({
                 signed
                 label={t('localMusic.lyricTimelineOffset')}
             />
+            {/* 非 0 的值会被按歌曲记住（utils/lyrics/lyricOffsetMemory），这里明说一句，免得以为换歌就丢。 */}
+            <span
+                aria-live="polite"
+                className={`st-t-move ml-1 text-[10px] leading-[18px] text-[color:var(--st-t3)] transition-opacity ${hasOffset ? 'opacity-100' : 'opacity-0'}`}
+            >
+                {hasOffset ? t('localMusic.lyricOffsetRemembered') : ''}
+            </span>
         </PanelRow>
     );
 };

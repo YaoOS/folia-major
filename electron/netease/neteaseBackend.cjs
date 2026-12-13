@@ -29,6 +29,9 @@ function createNeteaseBackend({
   now = Date.now,
   onUnhandledRejection,
   createWorker,
+  readAudioUnblockEnabled,
+  writeAudioUnblockEnabled,
+  onAudioUnblockAudioUrl,
 }) {
   const status = createBackendStatus({ channel: STATUS_CHANNEL, broadcast, now });
   let startPromise = null;
@@ -43,6 +46,9 @@ function createNeteaseBackend({
     createWorker,
     logger,
     onUnhandledRejection,
+    readAudioUnblockEnabled,
+    writeAudioUnblockEnabled,
+    onAudioUnblockAudioUrl,
     // 线程结束了，它开的服务也就没了。拉起途中结束的不用另管：等着的那次拉起会失败。已经在监听的要在这里
     // 改状态，页面才看得到失败，「重启后端」才会去开新的线程。
     onExit: (_code, error) => {
@@ -87,6 +93,10 @@ function createNeteaseBackend({
     getStatus: () => status.get(),
     /** 服务真正在监听时的端口；没起来时为 null（渲染进程据此等待或显示故障，而不是去连一个假端口）。 */
     getPort: () => (status.get().status === 'running' ? status.get().port : null),
+    /** 内置音源（UnblockNeteaseMusic）的开关与计数；设置项据此显示当前状态。 */
+    getAudioUnblockStatus: () => host.audioUnblockStatus(),
+    /** 切换内置音源：写进设置并同步给工作线程，返回新的状态。 */
+    setAudioUnblockEnabled: (enabled) => host.setAudioUnblockEnabled(enabled),
     getDiagnostics,
     selfCheckHosts: SELF_CHECK_HOSTS,
   };

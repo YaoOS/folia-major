@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { selectDisplaySong, selectIsShowingTail, usePlaybackStore } from '../../../../stores/usePlaybackStore';
 import { lyricCurrentTime } from '../../../../stores/motionSignals';
-import { readLyricOffset } from '../../../../utils/lyrics/lyricOffsetMemory';
+import { lyricOffsetSongKey, readLyricOffset, readLyricOffsetForSong } from '../../../../utils/lyrics/lyricOffsetMemory';
 
 // src/components/app/playback/bridges/useLyricReadHead.ts
 // The lyric read-head across a song change: restores the displayed song's remembered offset, resets the
@@ -13,8 +13,11 @@ import { readLyricOffset } from '../../../../utils/lyrics/lyricOffsetMemory';
  * plus device), which during a blend is the incoming track's.
  */
 export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
-    const displaySongId = usePlaybackStore(state => selectDisplaySong(state)?.id);
-    const liveSongId = usePlaybackStore(state => state.currentSong?.id);
+    // 记忆按「来源 + 平台 + 媒体 id」索引：只认 id 会让不同平台号码相同的歌串在一起。
+    const displaySongKey = usePlaybackStore(state => lyricOffsetSongKey(selectDisplaySong(state)));
+    const displaySong = usePlaybackStore(selectDisplaySong);
+    const liveSongKey = usePlaybackStore(state => lyricOffsetSongKey(state.currentSong));
+    const liveSong = usePlaybackStore(state => state.currentSong);
     const isShowingTail = usePlaybackStore(selectIsShowingTail);
     const lyricTimelineOffsetMs = usePlaybackStore(state => state.lyricTimelineOffsetMs);
     const setLyricTimelineOffsetMs = usePlaybackStore(state => state.setLyricTimelineOffsetMs);
@@ -24,9 +27,9 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
     // displayed song (the effect that restores the displayed song's offset). Recomputed when an offset
     // is edited, since the memory it reads has no subscription.
     const incomingLyricTimelineOffsetMs = useMemo(
-        () => readLyricOffset(liveSongId) + globalLyricTimelineOffsetMs,
+        () => (liveSong ? readLyricOffsetForSong(liveSong) : readLyricOffset(liveSongKey)) + globalLyricTimelineOffsetMs,
         // eslint-disable-next-line react-hooks/exhaustive-deps -- lyricTimelineOffsetMs: re-read after an edit
-        [liveSongId, globalLyricTimelineOffsetMs, lyricTimelineOffsetMs],
+        [liveSongKey, globalLyricTimelineOffsetMs, lyricTimelineOffsetMs],
     );
 
     // Restore the displayed song's remembered manual offset (0 when never adjusted, so a fresh
@@ -52,7 +55,7 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
     // the bridge did not carry over, and that song starts from the top like any other.
     const wasShowingTailRef = useRef(isShowingTail);
     useEffect(() => {
-        const nextOffsetMs = readLyricOffset(displaySongId);
+        const nextOffsetMs = readLyricOffsetForSong(displaySong);
         setLyricTimelineOffsetMs(nextOffsetMs);
         const handedOver = wasShowingTailRef.current
             && !isShowingTail
@@ -67,7 +70,7 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
         // the arm, resets the read-head under the song still on screen, and the diorama answers it
         // with a camera flight that lands where it started.
         console.log(
-            `[Lyrics] read-head reset for the DISPLAYED song ${String(displaySongId ?? 'none')}`
+            `[Lyrics] read-head reset for the DISPLAYED song ${String(displaySongKey ?? 'none')}`
             + ` (per-song ${nextOffsetMs}ms + device ${globalLyricTimelineOffsetMs}ms)`
             + `${handedOver ? ', kept running: handed over by the blend' : ''}`,
         );
@@ -75,7 +78,7 @@ export function useLyricReadHead(globalLyricTimelineOffsetMs: number): number {
         // the user tunes in Lab settings, and re-running this effect on it would fight the panel value.
         // isShowingTail neither: the song change is what this answers, and the hold only says how.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [displaySongId]);
+    }, [displaySongKey]);
     // After the effect above, so that one reads whether the picture was held before this commit.
     useEffect(() => {
         wasShowingTailRef.current = isShowingTail;

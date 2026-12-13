@@ -175,6 +175,8 @@ export type CommandPalettePlaybackContext = {
     queuePaletteKeepOpen: boolean;
     setQueuePaletteKeepOpen: (enable: boolean) => void;
     playSong: (song: SongResult, queue?: SongResult[]) => void | Promise<void>;
+    /** 精确录制：离线逐帧渲染后由 ffmpeg 合成，绝不掉帧（需要完整版 ffmpeg）。 */
+    startPreciseVideoRecording?: () => void;
     shuffleQueue: () => void;
     clearQueue: () => void;
     applyQueueBatchOperation: (action: QueueBatchAction, targetIndices: number[]) => boolean;

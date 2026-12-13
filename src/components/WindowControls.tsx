@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Maximize, Minimize, Minus, Radio, Square, X } from 'lucide-react';
+import { Clapperboard, Copy, Maximize, Minimize, Minus, Radio, Square, X } from 'lucide-react';
 import { usePlayerChromeSettingsStore } from '../stores/usePlayerChromeSettingsStore';
 import { useNativeTrafficLights } from '../hooks/useNativeTrafficLights';
 
@@ -10,12 +10,17 @@ export default function WindowControls({
     isDaylight = false,
     isMainWindowClickThroughEnabled = false,
     hideFullscreenButton,
+    onPreciseRecordVideo,
+    isPreciseVideoRecording = false,
 }: {
     side?: 'left' | 'right';
     revealed: boolean;
     isDaylight?: boolean;
     isMainWindowClickThroughEnabled?: boolean;
     hideFullscreenButton: boolean;
+    /** 渲染录制：逐帧离线渲染 + ffmpeg 合成，慢但绝不掉帧。 */
+    onPreciseRecordVideo?: () => void;
+    isPreciseVideoRecording?: boolean;
 }) {
     const { t } = useTranslation();
     const [isMaximized, setIsMaximized] = useState(false);
@@ -94,6 +99,21 @@ export default function WindowControls({
             <Radio size={15} />
         </button>
     );
+    // 录制只留这一颗按钮：渲染录制跑起来后按钮置灰，连按 3 次 Esc 中断。
+    const recordControl = onPreciseRecordVideo ? (
+        <button
+            className={remoteBtnClass}
+            title={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+            aria-label={t(isPreciseVideoRecording ? 'ui.preciseRecordingVideo' : 'ui.preciseRecordVideo')}
+            aria-busy={isPreciseVideoRecording}
+            aria-disabled={isPreciseVideoRecording}
+            tabIndex={remoteControlVisible ? 0 : -1}
+            disabled={isPreciseVideoRecording}
+            onClick={onPreciseRecordVideo}
+        >
+            <Clapperboard size={15} className={isPreciseVideoRecording ? 'animate-pulse text-amber-500' : undefined} />
+        </button>
+    ) : null;
     const fullscreenControl = hideFullscreenButton ? null : (
         <button
             className={btnClass}
@@ -157,8 +177,8 @@ export default function WindowControls({
             } as React.CSSProperties}
         >
             {side === 'left'
-                ? <>{!nativeTrafficLights && <>{closeControl}{minimizeControl}{maximizeControl}</>}{fullscreenControl}{remoteControl}</>
-                : <>{remoteControl}{fullscreenControl}{!nativeTrafficLights && <>{minimizeControl}{maximizeControl}{closeControl}</>}</>}
+                ? <>{!nativeTrafficLights && <>{closeControl}{minimizeControl}{maximizeControl}</>}{fullscreenControl}{recordControl}{remoteControl}</>
+                : <>{remoteControl}{recordControl}{fullscreenControl}{!nativeTrafficLights && <>{minimizeControl}{maximizeControl}{closeControl}</>}</>}
         </div>
     );
 }

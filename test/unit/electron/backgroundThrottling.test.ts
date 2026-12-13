@@ -11,7 +11,7 @@ const { createBackgroundThrottling } = require('../../../electron/backgroundThro
     createBackgroundThrottling: (deps: {
         isEnabled: () => boolean;
         getStandDownReason: () => string | null;
-    }) => { attach: (win: unknown) => void; refresh: () => void; getState: () => State };
+    }) => { attach: (win: unknown) => void; refresh: () => void; reapply: () => void; getState: () => State };
 };
 
 const createWindow = () => {
@@ -128,6 +128,27 @@ describe('backgroundThrottling', () => {
         throttling.refresh();
         expect(throttling.getState()).toEqual({ active: true, hidden: true });
         expect(win.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+    });
+
+    it('puts the throttling back after the video export turned it off behind its back', () => {
+        enabled = true;
+        const throttling = create();
+        const win = createWindow();
+        throttling.attach(win);
+        expect(win.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+
+        // 渲染录制逐帧截图时直接关掉节流（窗口被遮挡也不能停 rAF）。applied 没变，
+        // refresh() 因此不会动作，得靠 reapply() 把窗口恢复成设置要求的那个值。
+        win.webContents.setBackgroundThrottling(false);
+        throttling.refresh();
+        expect(win.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(false);
+
+        throttling.reapply();
+        expect(win.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+
+        win.destroyed = true;
+        throttling.reapply();
+        expect(win.webContents.setBackgroundThrottling).toHaveBeenCalledTimes(3);
     });
 
     it('starts a rebuilt window from scratch and ignores a destroyed one', () => {

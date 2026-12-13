@@ -14,6 +14,7 @@ const {
 } = require('./neteaseApiStartup.cjs');
 const { createNeteaseLoginDiagnostics } = require('./neteaseLoginDiagnostics.cjs');
 const { createNeteaseLoginIdentity } = require('./neteaseLoginIdentity.cjs');
+const { createNeteaseAudioUnblock } = require('./neteaseUnblock.cjs');
 const { createNetworkRecorder } = require('../networkRecorder.cjs');
 const { preferIpv4Upstream } = require('./upstreamAddressOrder.cjs');
 const {
@@ -32,8 +33,9 @@ const {
 // 按顺序分三段：
 // 1. 加载（线程一开就做）：准备匿名 token 文件，经 require.cache 换掉上游的 util/request（请求管线）与
 //    module/login_qr_check（修正上游吞错的 bug），再加载上游。替换必须赶在上游 main / server 首次 require 它们之前。
-//    请求管线从外到内：身份轮换 → 扫码网络层重试 → 来源 IP 策略 → 登录请求记录 → 上游 request。
+//    请求管线从外到内：身份轮换 → 扫码网络层重试 → 来源 IP 策略 → 登录请求记录 → 内置音源 → 上游 request。
 //    记录在最里层，看到的是每一次真正发出去的请求（重试的每一次都单独成行）；身份轮换在最外层，只看重试之后的结局。
+//    内置音源（neteaseUnblock.cjs）贴着上游，只改播放地址接口的响应体，登录会话与开关不满足时原样透传。
 // 2. 拉起（主进程发来 start）：port → runtime（cnIp、deviceId）→ xeapi-key → anonymous-token → listen，
 //    每一步经启动记录留下耗时与结果。
 // 3. 诊断（主进程发来 diagnostics）：各轮拉起的步骤、登录请求记录（含连接层细节）、扫码身份、最近的上游连接。
@@ -84,6 +86,26 @@ networkRecorder.start();
 preferIpv4Upstream();
 const startup = createStartupRecorder({ name: 'Netease API' });
 
+// 内置音源（UnblockNeteaseMusic）在这个线程里跑：它贴在请求管线最内层，改的是上游真正回的那份响应。
+// 开关由主进程保管（设置存在 electron-store 里，这个线程没有 electron），这里只留一份镜像：
+// 主进程在线程开出来时发来当前值，之后每次切换再发一次。
+let audioUnblockEnabled = true;
+const audioUnblock = createNeteaseAudioUnblock({
+  readEnabled: () => audioUnblockEnabled,
+  writeEnabled: (enabled) => {
+    audioUnblockEnabled = enabled;
+  },
+  // 第三方 CDN 地址不带 CORS 头，主进程的请求过滤要放行它们（白名单在两个进程之间传不过去，逐条通知）。
+  onAudioUrl: (url) => {
+    try {
+      parentPort.postMessage({ type: 'netease-unblock-audio-url', url });
+    } catch {
+      // 跨线程传不过去（不该发生：这里只有字符串）就当没登记，媒体请求会按 CORS 失败退回上游。
+    }
+  },
+  logger: console,
+});
+
 // 读缓存的 xeapi 公钥：不存在、读不出都不算错，交给刷新步骤处理；返回值同时说明缓存的状态。
 const readCachedXeapiKey = (keyPath) => {
   if (!fs.existsSync(keyPath)) return { key: {}, cache: 'missing' };
@@ -119,8 +141,10 @@ function loadUpstream() {
   deferJsdom(requestPath);
   // 先 require 再改缓存项：赋值左侧会先求值，写成一行时缓存项还不存在。
   const upstreamRequest = require(requestPath);
+  // 内置音源在最内层：它看到的是网易真正回的那一份响应，改完之后由外层的重试 / 记录 / 身份轮换照常处理。
+  const resolvedRequest = audioUnblock.wrapRequest(upstreamRequest);
   require.cache[requestPath].exports = loginIdentity.wrapRequest(
-    withQrNetworkRetry(withoutImplicitClientIp(loginDiagnostics.wrapRequest(upstreamRequest))),
+    withQrNetworkRetry(withoutImplicitClientIp(loginDiagnostics.wrapRequest(resolvedRequest))),
   );
   // 上游的 login_qr_check 把每一个被拒绝的请求都回成 404（原因见 createLoginQrCheck），换成应用自己的。
   installLoginQrCheck();
@@ -227,6 +251,7 @@ const diagnostics = () => ({
   startup: startup.snapshot(),
   login: upstream ? upstream.loginDiagnostics.snapshot() : null,
   identity: upstream ? upstream.loginIdentity.describe() : null,
+  audioUnblock: audioUnblock.describe(),
   connections: networkRecorder.snapshot('netease').filter(entry => entry.tag === null).slice(-RECENT_CONNECTIONS),
 });
 
@@ -259,5 +284,13 @@ parentPort.on('message', (message) => {
     answer(message.id, () => startNcmApi(message));
   } else if (message.type === 'diagnostics') {
     answer(message.id, diagnostics);
+  } else if (message.type === 'audio-unblock-get-status') {
+    // 状态不带凭据，只有开关、成功 / 失败计数与最近一次音源。
+    answer(message.id, () => audioUnblock.buildStatus());
+  } else if (message.type === 'audio-unblock-set-enabled') {
+    answer(message.id, () => audioUnblock.setEnabled(message.enabled === true));
+  } else if (message.type === 'audio-unblock-config') {
+    // 主进程在线程开出来时同步一次当前设置（设置存在它那边）。
+    audioUnblockEnabled = message.enabled !== false;
   }
 });

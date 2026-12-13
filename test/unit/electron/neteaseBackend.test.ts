@@ -13,6 +13,9 @@ const { createNeteaseBackend } = require('../../../electron/netease/neteaseBacke
         start: (reason?: string) => Promise<any>;
         getStatus: () => any;
         getPort: () => number | null;
+        preload: () => void;
+        getAudioUnblockStatus: () => Promise<any>;
+        setAudioUnblockEnabled: (enabled: boolean) => Promise<any>;
         getDiagnostics: () => Promise<any>;
     };
 };
@@ -98,18 +101,20 @@ describe('NetEase backend on the main thread', () => {
                 return worker;
             },
         });
-        const answer = (value: Record<string, unknown>) => {
+        /** 线程开出来时先发一条内置音源设置的同步，断言只看真正的请求。 */
+    const requests = (worker: FakeWorker) => worker.posted.filter(message => message.type !== 'audio-unblock-config');
+    const answer = (value: Record<string, unknown>) => {
             const worker = fakes[fakes.length - 1];
             const message = worker.posted[worker.posted.length - 1];
             worker.emit('message', { type: 'result', id: message.id, ...value });
         };
-        return { backend, fakes, answer, advance: (ms: number) => { clock += ms; } };
+        return { backend, fakes, answer, requests, advance: (ms: number) => { clock += ms; } };
     };
 
     it('runs on the port the worker listened on, and goes down when the worker ends', async () => {
-        const { backend, fakes, answer } = setup();
+        const { backend, fakes, answer, requests } = setup();
         const started = backend.start();
-        expect(fakes[0].posted[0]).toMatchObject({ type: 'start', host: '127.0.0.1' });
+        expect(requests(fakes[0])[0]).toMatchObject({ type: 'start', host: '127.0.0.1' });
         answer({ ok: true, value: { port: 4321 } });
         await expect(started).resolves.toMatchObject({ status: 'running', port: 4321 });
         expect(backend.getPort()).toBe(4321);
@@ -120,16 +125,57 @@ describe('NetEase backend on the main thread', () => {
     });
 
     it("starts again for a request that needs it only after an offline failure and the gap", async () => {
-        const { backend, fakes, answer, advance } = setup();
+        const { backend, fakes, answer, requests, advance } = setup();
         const started = backend.start();
         answer({ ok: false, error: new Error('xeapi-key: getaddrinfo ENOTFOUND interface3.music.163.com'), offline: true });
         await expect(started).resolves.toMatchObject({ status: 'error', offline: true, error: expect.stringMatching(/^xeapi-key: /) });
 
         await backend.start('needed');
-        expect(fakes[0].posted).toHaveLength(1);
+        expect(requests(fakes[0])).toHaveLength(1);
 
         advance(10_000);
         void backend.start('needed');
-        expect(fakes[0].posted).toHaveLength(2);
+        expect(requests(fakes[0])).toHaveLength(2);
+    });
+
+    // 内置音源（UnblockNeteaseMusic）跑在工作线程里（请求管线在那里），主进程这份只是转达：
+    // 开关存在设置里，线程序列化一份镜像；换出来的地址逐条回来登记进 CORS 白名单。
+    it('mirrors the built-in audio source switch into the worker and reports its status', async () => {
+        const stored: boolean[] = [];
+        const urls: string[] = [];
+        const fakes: FakeWorker[] = [];
+        const backend = createNeteaseBackend({
+            broadcast: vi.fn(),
+            logger: { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+            now: () => 1000,
+            createWorker: () => {
+                const worker = new FakeWorker();
+                fakes.push(worker);
+                return worker;
+            },
+            readAudioUnblockEnabled: () => true,
+            writeAudioUnblockEnabled: (enabled: boolean) => stored.push(enabled),
+            onAudioUnblockAudioUrl: (url: string) => urls.push(url),
+        });
+
+        // 线程还没开：状态用设置里的值拼一个，切换照旧写进设置。
+        await expect(backend.getAudioUnblockStatus()).resolves.toMatchObject({ enabled: true, unavailable: true });
+        await expect(backend.setAudioUnblockEnabled(false)).resolves.toMatchObject({ enabled: false, unavailable: true });
+        expect(stored).toEqual([false]);
+
+        // 开线程时先同步一次设置（线程不等回话就接着加载包）。
+        backend.preload();
+        expect(fakes[0].posted[0]).toMatchObject({ type: 'audio-unblock-config', enabled: true });
+
+        const switching = backend.setAudioUnblockEnabled(true);
+        const request = fakes[0].posted[fakes[0].posted.length - 1];
+        expect(request).toMatchObject({ type: 'audio-unblock-set-enabled', enabled: true });
+        fakes[0].emit('message', { type: 'result', id: request.id, ok: true, value: { enabled: true, replacements: 2 } });
+        await expect(switching).resolves.toEqual({ enabled: true, replacements: 2 });
+        expect(stored).toEqual([false, true]);
+
+        // 线程换出来的地址要登记（第三方 CDN 不带 CORS 头）。
+        fakes[0].emit('message', { type: 'netease-unblock-audio-url', url: 'http://bd-er.kuwo.cn/a.mp3' });
+        expect(urls).toEqual(['http://bd-er.kuwo.cn/a.mp3']);
     });
 });

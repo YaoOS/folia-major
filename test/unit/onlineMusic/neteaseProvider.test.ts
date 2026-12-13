@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NeteaseLoginHttpError, neteaseApi } from '@/services/onlineMusic/netease/netease';
 import { describeNeteaseFailure } from '@/services/onlineMusic/netease/neteaseFailure';
-import { NETEASE_SONG_DETAIL_BATCH, neteaseProvider } from '@/services/onlineMusic/netease/neteaseProvider';
+import { NETEASE_SONG_DETAIL_BATCH, neteaseProvider, normalizePlaybackUrlScheme } from '@/services/onlineMusic/netease/neteaseProvider';
 import type { UnifiedSong } from '@/types';
 import { OnlineProviderError } from '@/types/onlineMusic';
 import { parseLyricsAsync } from '@/utils/lyrics/workerClient';
@@ -57,12 +57,37 @@ describe('neteaseProvider', () => {
     beforeEach(() => vi.clearAllMocks());
 
     it('maps semantic high quality to the NetEase exhigh value', async () => {
-        vi.mocked(neteaseApi.getSongUrl).mockResolvedValue({ data: [{ url: 'http://music.test/song.mp3' }] } as any);
+        vi.mocked(neteaseApi.getSongUrl).mockResolvedValue({ data: [{ url: 'http://m801.music.126.net/song.mp3' }] } as any);
         await expect(neteaseProvider.playback!.getAudioSource(song, 'high')).resolves.toMatchObject({
-            url: 'https://music.test/song.mp3',
+            url: 'https://m801.music.126.net/song.mp3',
             quality: 'high',
         });
         expect(neteaseApi.getSongUrl).toHaveBeenCalledWith(42, 'exhigh');
+    });
+
+    // 内置音源（UnblockNeteaseMusic）给的是第三方 CDN 地址，协议由那个 CDN 决定：一律升 https 会指向
+    // 不存在的端点（kuwo 的 bd-er.kuwo.cn 只走 http），所以只对网易自家 CDN 做协议兜底。
+    it('keeps the scheme the built-in source resolved for third-party hosts', async () => {
+        vi.mocked(neteaseApi.getSongUrl).mockResolvedValue({
+            data: [{ url: 'http://bd-er.kuwo.cn/4b48486a/resource/30106/trackmedia/M800000bYDlc2XxKLs.mp3?from=bodian' }],
+        } as any);
+
+        await expect(neteaseProvider.playback!.getAudioSource(song, 'high')).resolves.toMatchObject({
+            url: 'http://bd-er.kuwo.cn/4b48486a/resource/30106/trackmedia/M800000bYDlc2XxKLs.mp3?from=bodian',
+        });
+    });
+
+    it('upgrades only NetEase CDN playback URLs, byte for byte otherwise', () => {
+        expect(normalizePlaybackUrlScheme('http://m801.music.126.net/a.mp3?x=1&y=%2F'))
+            .toBe('https://m801.music.126.net/a.mp3?x=1&y=%2F');
+        expect(normalizePlaybackUrlScheme('http://music.163.com/song/media/outer/url?id=1'))
+            .toBe('https://music.163.com/song/media/outer/url?id=1');
+        // 原本就是 https、或第三方 CDN：原样返回，不重写编码、不补路径。
+        expect(normalizePlaybackUrlScheme('https://m801.music.126.net/a.mp3')).toBe('https://m801.music.126.net/a.mp3');
+        expect(normalizePlaybackUrlScheme('http://bd-er.kuwo.cn/a.mp3?from=bodian')).toBe('http://bd-er.kuwo.cn/a.mp3?from=bodian');
+        expect(normalizePlaybackUrlScheme('https://tyst.migu.cn/a.mp3')).toBe('https://tyst.migu.cn/a.mp3');
+        // 不是 URL 串时保持旧的字符串兜底行为。
+        expect(normalizePlaybackUrlScheme('http://')).toBe('https://');
     });
 
     it('maps NetEase track gain from the URL response and keeps negative dB values', async () => {

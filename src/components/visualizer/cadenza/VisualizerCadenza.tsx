@@ -26,7 +26,6 @@ import {
     writeOverlayWord,
 } from './cadenzaOverlayNodes';
 import {
-    ACTIVE_PULSE_FREQUENCY,
     buildDomTextShadow,
     clamp,
     getClassicBodyMix,
@@ -326,10 +325,7 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
                         : theme.animationIntensity === 'chaotic'
                             ? 0.9
                             : 0.82;
-                    const pulse = status === 'active'
-                        && !isInstantWordReveal
-                        ? 1 + Math.sin(time * ACTIVE_PULSE_FREQUENCY + placement.word.startTime * 5) * 0.04 * tuning.motionAmount
-                        : 1;
+                    // 正在唱的词放大到 1.3 倍就定住：不再叠正弦脉冲，否则它会一直一胀一缩。
                     const passedDriftProgress = isInstantWordReveal ? 0 : getClassicPassedDrift(time, placement.word);
                     const targetScale = status === 'waiting'
                         ? isInstantWordReveal
@@ -338,7 +334,7 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
                         : status === 'active'
                             ? isInstantWordReveal
                                 ? placement.scale
-                                : placement.scale * 1.3 * pulse
+                                : placement.scale * 1.3
                             : placement.scale;
                     const targetRotation = status === 'waiting'
                         ? isInstantWordReveal

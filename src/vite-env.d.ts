@@ -300,6 +300,21 @@ declare global {
 
   type ElectronVideoExportStartMode = 'from-start' | 'current';
 
+  /** 渲染录制（逐帧渲染 + ffmpeg 合成）：完整版 ffmpeg 是否可用。 */
+  interface ElectronPreciseFfmpegStatus {
+    available: boolean;
+    path: string | null;
+  }
+
+  interface ElectronPreciseComposeResult {
+    size: number;
+    audioUsed: boolean;
+  }
+
+  interface ElectronPreciseTempFile {
+    path: string;
+  }
+
   interface ElectronVideoExportPreset {
     id: string;
     label: string;
@@ -1059,6 +1074,9 @@ declare global {
       setLyricApiEnabled: (enabled: boolean) => Promise<import('./types/lyricApi').LyricApiStatus>;
       publishLyricApiData: (lyrics: import('./types').LyricData | null, offset: number, clipStartMs?: number) => Promise<boolean>;
       onLyricApiStatusChanged: (callback: (status: import('./types/lyricApi').LyricApiStatus) => void) => () => void;
+      getNeteaseUnblockStatus: () => Promise<import('./types/neteaseUnblock').NeteaseAudioUnblockStatus>;
+      setNeteaseUnblockEnabled: (enabled: boolean) => Promise<import('./types/neteaseUnblock').NeteaseAudioUnblockStatus>;
+      onNeteaseUnblockStatusChanged: (callback: (status: import('./types/neteaseUnblock').NeteaseAudioUnblockStatus) => void) => () => void;
       getDiscordPresenceStatus: () => Promise<ElectronDiscordPresenceStatus>;
       publishDiscordPresenceSnapshot: (snapshot: ElectronDiscordPresenceSnapshot) => Promise<ElectronDiscordPresenceStatus>;
       getPlaybackSyncBridgeStatus: () => Promise<ElectronPlaybackSyncBridgeStatus>;
@@ -1106,6 +1124,33 @@ declare global {
       appendVideoExportChunk: (sessionId: string, data: ArrayBuffer) => Promise<number>;
       finishVideoExportFile: (sessionId: string) => Promise<{ filePath: string; bytesWritten: number; finalized: boolean }>;
       abortVideoExportFile: (sessionId: string) => Promise<boolean>;
+      // 渲染录制（逐帧渲染 + ffmpeg 合成）：完整版 ffmpeg 探测 / 原始音源落临时文件。
+      getPreciseFfmpegStatus: (refresh?: boolean) => Promise<ElectronPreciseFfmpegStatus>;
+      writePreciseExportAudioTemp: (name: string, data: ArrayBuffer) => Promise<ElectronPreciseTempFile>;
+      /** 开渲前问一次临时盘够不够（帧序列按张落盘，1080p 上万帧能到几个 GB）。 */
+      ensurePreciseExportSpace: (payload: { width: number; height: number; frames: number }) => Promise<{ ok: boolean; requiredBytes: number; freeBytes: number | null }>;
+      /** 离线逐帧：把音源解码成 16bit/44.1k 单声道 WAV 字节（渲染层做频谱）。 */
+      decodePreciseExportAudioWav: (audioPath: string) => Promise<Uint8Array>;
+      /** 逐帧渲染：开一个帧序列目录（每次导出一个）。 */
+      openPreciseExportFramesDir: () => Promise<{ dir: string }>;
+      /** 截当前这一帧并写成 JPEG；窗口此时已按预设尺寸摆好。 */
+      capturePreciseExportFrame: (payload: { dir: string; index: number; width: number; height: number }) => Promise<{ path: string; width: number; height: number }>;
+      /** 帧序列 + 原始音源 → 成片；ffmpeg 参数由主进程拼，渲染层只给语义。 */
+      composePreciseExportFrames: (payload: {
+        framesDir: string;
+        audioInput: string | null;
+        outputPath: string;
+        fps: number;
+        width: number;
+        height: number;
+        durationSec: number;
+      }) => Promise<{ size: number; audioUsed: boolean }>;
+      removePreciseExportFramesDir: (dir: string) => Promise<boolean>;
+      removePreciseExportAudioTemp: (audioPath: string) => Promise<boolean>;
+      /** 合成阶段也能停：Esc 三连按会走到这里，主进程 abort 掉 ffmpeg。 */
+      cancelPreciseCompose: () => Promise<boolean>;
+      /** 任务栏进度（0..1，2 为不确定）；渲染时屏幕上是空的，进度只能落在窗口外面。 */
+      reportPreciseExportProgress: (value: number) => Promise<boolean>;
       getStageStatus: () => Promise<StageStatus>;
       setStageEnabled: (enabled: boolean) => Promise<StageStatus>;
       regenerateStageToken: () => Promise<StageStatus>;

@@ -168,8 +168,8 @@ export const linkPixiPrograms = async (
         await new Promise((resolve) => { window.setTimeout(resolve, LOOK_EVERY_MS); });
         if (signal?.aborted || gl.isContextLost()) return;
         // They finish about in the order they were handed in: only the first unfinished one is asked about.
-        const look = performance.now();
-        while (pending.length > 0 && performance.now() - look < HAND_OVER_MS) {
+        const look = Date.now();
+        while (pending.length > 0 && Date.now() - look < HAND_OVER_MS) {
             const next = pending[0];
             if (!gl.getProgramParameter(next.webGLProgram, COMPLETION_STATUS_KHR)) break;
             pending.shift();

@@ -15,6 +15,12 @@ function createNeteaseApiHost({
   onUnhandledRejection = () => {},
   onWorkerError = (error) => { throw error; },
   onExit = () => {},
+  // 内置音源的开关存在主进程的设置里（线程里没有 electron-store）：开线程时把当前值发过去，
+  // 之后每次切换再由 setAudioUnblockEnabled 同步。
+  readAudioUnblockEnabled = () => true,
+  writeAudioUnblockEnabled = () => {},
+  // 线程里换出来的第三方地址要登记到主进程的请求过滤白名单（CORS），逐条通知过来。
+  onAudioUnblockAudioUrl = () => {},
 } = {}) {
   let worker = null;
   let nextRequestId = 1;
@@ -26,6 +32,9 @@ function createNeteaseApiHost({
       (logger[message.level] || logger.log).apply(logger, message.args);
     } else if (message.type === 'unhandled-rejection') {
       onUnhandledRejection(message.reason);
+    } else if (message.type === 'netease-unblock-audio-url') {
+      // 线程里换出来的地址：登记进主进程的白名单，否则媒体请求会栽在缺 CORS 头上。
+      if (typeof message.url === 'string' && message.url) onAudioUnblockAudioUrl(message.url);
     } else if (message.type === 'result') {
       const request = pending.get(message.id);
       pending.delete(message.id);
@@ -48,6 +57,12 @@ function createNeteaseApiHost({
     const created = createWorker();
     worker = created;
     created.on('message', handleMessage);
+    // 内置音源的开关存在主进程，线程只需要镜像它：开线程时先同步一次（不等回话，线程在加载包）。
+    try {
+      created.postMessage({ type: 'audio-unblock-config', enabled: readAudioUnblockEnabled() });
+    } catch {
+      // 线程刚建就没了：下一次 ensureWorker 会重开并再同步一次。
+    }
     // 线程里未捕获的异常。默认的处理是原样抛出：它和主线程里的异常走同一条路（写崩溃报告、退出）。
     created.on('error', onWorkerError);
     created.on('exit', (code) => {
@@ -78,10 +93,26 @@ function createNeteaseApiHost({
     },
     // 在线程里拉起 API（端口由线程挑），监听成功后 resolve { port }；失败时 reject 的是线程里抛出的那个值。
     start: ({ host }) => request('start', { host }),
-    // 拉起步骤、登录请求、扫码身份与上游连接都记在线程里（请求在那里发出）。线程还没开过时，给同样形状的空记录。
+    // 拉起步骤、登录请求、扫码身份、内置音源状态与上游连接都记在线程里（请求在那里发出）。线程还没开过时，
+    // 给同样形状的空记录（内置音源给 null：没线程就没有它的计数）。
     diagnostics: () => (
-      worker ? request('diagnostics') : Promise.resolve({ startup: [], login: null, identity: null, connections: [] })
+      worker
+        ? request('diagnostics')
+        : Promise.resolve({ startup: [], login: null, identity: null, audioUnblock: null, connections: [] })
     ),
+    /** 内置音源的开关与计数（线程里那份）；线程没开过时用主进程记着的设置值拼一个。 */
+    audioUnblockStatus: () => (
+      worker
+        ? request('audio-unblock-get-status')
+        : Promise.resolve(readAudioUnblockEnabled() ? { enabled: true, unavailable: true } : { enabled: false, unavailable: true })
+    ),
+    /** 切换内置音源：写进主进程的设置，并把新的值同步给线程。返回新的状态。 */
+    setAudioUnblockEnabled: async (enabled) => {
+      const next = enabled === true;
+      writeAudioUnblockEnabled(next);
+      if (!worker) return next ? { enabled: true, unavailable: true } : { enabled: false, unavailable: true };
+      return request('audio-unblock-set-enabled', { enabled: next });
+    },
   };
 }
 

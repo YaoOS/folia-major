@@ -161,15 +161,15 @@ export const melSpectrogram = async (mono: Float32Array): Promise<MelSpectrogram
     // torchaudio normalises the transform by the square root of the window length.
     const scale = 1 / Math.sqrt(N_FFT);
 
-    let yieldBy = performance.now() + YIELD_BUDGET_MS;
+    let yieldBy = Date.now() + YIELD_BUDGET_MS;
     for (let frame = 0; frame < frames; frame += 1) {
         // Checked per frame rather than per N frames: one frame is a 1024-point transform plus 128
         // band sums, which is a fixed and small amount of work, so a time budget spends exactly as
         // long as it says on any machine. A frame COUNT is the thing that turned out not to be an
         // amount of work the last time this bug was fixed - see YIELD_BUDGET_MS in uiYield.
-        if (performance.now() >= yieldBy) {
+        if (Date.now() >= yieldBy) {
             await yieldToUi();
-            yieldBy = performance.now() + YIELD_BUDGET_MS;
+            yieldBy = Date.now() + YIELD_BUDGET_MS;
         }
         const start = frame * HOP;
         for (let index = 0; index < N_FFT; index += 1) {

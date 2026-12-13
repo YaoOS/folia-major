@@ -76,6 +76,7 @@ const { createFnmusicApiBridge, FN_MUSIC_SCHEME, FN_MUSIC_PRIVILEGED_SCHEME } = 
 const { createQishuiMediaPolicy } = require('./qishui/mediaCors.cjs');
 const { createBodianApiBridge } = require('./bodian/bodianApiBridge.cjs');
 const { createBodianMediaPolicy } = require('./bodian/mediaCors.cjs');
+const { createIssuedMediaPolicy } = require('./netease/neteaseUnblock.cjs');
 const { createYtmApiBridge } = require('./ytm/ytmApiBridge.cjs');
 const { createCompanionClient } = require('./appleMusic/companionClient.cjs');
 const { createCompanionRequestHandler } = require('./appleMusic/companionIpc.cjs');
@@ -376,6 +377,9 @@ const qishuiApiBridge = createQishuiApiBridge({ store, safeStorage, fetch: (url,
   onAudioSource: url => qishuiMediaPolicy.register(url),
 });
 const bodianMediaPolicy = createBodianMediaPolicy();
+// 内置音源（UnblockNeteaseMusic）发出去的第三方 CDN 地址：同样需要 CORS 注入，否则 crossOrigin="anonymous"
+// 的播放元素根本不会加载它们（见 setupCorsBypassHandlers）。
+const neteaseUnblockMediaPolicy = createIssuedMediaPolicy();
 const bodianApiBridge = createBodianApiBridge({ store, safeStorage,
   onAudioSource: url => bodianMediaPolicy.register(url),
   requestFactory: (options, onResponse) => {
@@ -2649,11 +2653,14 @@ let mainWindowClickThroughUnlockHover = false;
 let mainWindowClickThroughUnlockHoverTimer = null;
 let mainWindowSkipTaskbarEnabled = false;
 let videoExportWindowRestoreState = null;
+// 渲染录制期间强行把窗口留在非节流状态（见 setExportPaintHold）。
+let exportPaintHold = false;
 // The 后台节流 switch; refresh() wherever one of its stand-down reasons can change.
 const backgroundThrottling = createBackgroundThrottling({
   isEnabled: () => readStoredBoolean(BACKGROUND_THROTTLING_SETTING_KEY, false),
   getStandDownReason: () => {
     if (isWallpaperModeEnabled()) return 'wallpaper mode';
+    if (exportPaintHold) return 'precise video export';
     if (videoExportWindowRestoreState) return 'video export';
     if (obsBrowserSourceClients.size > 0) return 'OBS browser source';
     return null;
@@ -2662,6 +2669,10 @@ const backgroundThrottling = createBackgroundThrottling({
 // Chromium's fragmented MP4 leaves the movie duration at the first fragment (#549); patch it
 // from the fragment timeline once recording ends.
 const videoExportFileWriter = createVideoExportFileWriter({ finalizeFile: finalizeVideoExportFile });
+// 「精确录制」：慢速采集的视频由完整版 ffmpeg 合成（应用自带的裁剪版编不了视频）。
+const preciseVideoExport = require('./preciseVideoExport.cjs');
+let preciseFfmpegStatus = { available: false, path: null };
+let preciseFfmpegProbe = null;
 let autoUpdater = null;
 // The updater's own check of GitHub is running: its failure is handled where it was started (the
 // mirrors get asked), so the updater's 'error' event leaves the state alone meanwhile.
@@ -2684,11 +2695,12 @@ let wallpaperModeRelaunchTimer = null;
 let wallpaperModeRelaunchGeneration = 0;
 const x11WallpaperWindows = new WeakSet();
 // Must match CLICK_THROUGH_UNLOCK_HOTSPOT in src/utils/clickThroughUnlockHotspot.ts (the renderer
-// runs the same hit test on mousemove). The width covers the unlock button both at right-[180px]
-// and at right-[224px] (titlebar showing the fullscreen button), plus the media buttons that come
-// up to its left while click-through is on.
+// runs the same hit test on mousemove). The width covers the unlock button and the media buttons
+// that come up to its left while click-through is on, in every titlebar layout: window buttons
+// left or right, with or without the fullscreen and record buttons (each extra button shifts the
+// row 44px further in).
 const MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT = {
-  width: 172,
+  width: 224,
   height: 40,
   rightInset: 176,
   topInset: 4,
@@ -2715,6 +2727,9 @@ const OBS_BROWSER_SOURCE_ENABLED_SETTING_KEY = 'OBS_BROWSER_SOURCE_ENABLED';
 const OBS_BROWSER_SOURCE_TOKEN_SETTING_KEY = 'OBS_BROWSER_SOURCE_TOKEN';
 const OBS_BROWSER_SOURCE_PORT_SETTING_KEY = 'OBS_BROWSER_SOURCE_PORT';
 const LYRIC_API_ENABLED_SETTING_KEY = 'LYRIC_API_ENABLED';
+// 内置音源默认打开：只有网易给不出可播地址（灰色 / 会员档位不够 / 只有试听片段）时才介入，
+// 能正常播放的歌曲链接一律不受影响。
+const NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY = 'NETEASE_AUDIO_UNBLOCK_ENABLED';
 const DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY = 'DISCORD_RICH_PRESENCE_ENABLED';
 const MINIMIZE_TO_TRAY_SETTING_KEY = 'MINIMIZE_TO_TRAY';
 const CLOSE_TO_TRAY_SETTING_KEY = 'CLOSE_TO_TRAY';
@@ -2860,6 +2875,7 @@ function getPublicSettings() {
     [TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY]: readStoredBoolean(TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY, false),
     [DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY]: readStoredBoolean(DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY, false),
     [LYRIC_API_ENABLED_SETTING_KEY]: readStoredBoolean(LYRIC_API_ENABLED_SETTING_KEY, false),
+    [NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY]: readStoredBoolean(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, true),
     [VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY]: readStoredBoolean(VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY, false),
     [PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY]: readStoredBoolean(PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY, false),
     [MOD_SYSTEM_ENABLED_SETTING_KEY]: readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, false),
@@ -2999,7 +3015,11 @@ createAcousticsHost({
   getCacheDir: () => path.join(app.getPath('userData'), 'scene-acoustics'),
 });
 // A small picture of a scene's screen, which lights the scene (window.electron.sceneScreen). See electron/scenes/screenCapture.cjs.
-createSceneScreenHost({ ipcMain, isTrusted: (event) => isTrustedMainWindowContents(event.sender) });
+createSceneScreenHost({
+  ipcMain,
+  isTrusted: (event) => isTrustedMainWindowContents(event.sender),
+  isExporting: () => exportPaintHold,
+});
 
 function buildPlaybackSyncBridgeStatus() {
   return {
@@ -3844,7 +3864,10 @@ function setupCorsBypassHandlers() {
         hostname === 'kugou.com' ||
         hostname.endsWith('.kugou.com') ||
         // Bodian audio and cover CDNs may omit CORS headers needed by Web Audio and canvas/WebGL.
-        bodianMediaPolicy.allows(details) || qishuiMediaPolicy.allows(details);
+        bodianMediaPolicy.allows(details) ||
+        qishuiMediaPolicy.allows(details) ||
+        // 内置音源返回的第三方地址（酷我 / 酷狗 / 咪咕等的 CDN）同样不带 CORS 头。
+        neteaseUnblockMediaPolicy.allows(details);
     } catch (error) {
       isTargetDomain = false;
     }
@@ -3860,6 +3883,7 @@ function setupCorsBypassHandlers() {
   });
 
   ses.webRequest.onBeforeRedirect(details => { bodianMediaPolicy.followRedirect(details); qishuiMediaPolicy.followRedirect(details); });
+  ses.webRequest.onBeforeRedirect(details => neteaseUnblockMediaPolicy.followRedirect(details));
 
   ses.webRequest.onErrorOccurred({ urls: ['*://*.kugou.com/*'] }, details => {
     const requestInfo = getKugouMediaRequestInfo(details);
@@ -5040,12 +5064,19 @@ function broadcastToWindows(channel, payload) {
 
 // 网易云本地 API 的包不在主线程里加载，在工作线程里加载和运行（原因见 neteaseApiWorker.cjs）。
 // 拉起本身（网络请求）在 app ready 之后由 start() 进行。
+// 内置音源挂在这条请求管线的最内层：登录网易云之后，网易自己给不出可播地址的歌由内置的
+// UnblockNeteaseMusic/server 取第三方音源地址（见 electron/netease/neteaseUnblock.cjs，实例在工作线程里，
+// 因为请求管线也在那里）。它是懒加载的，线程创建它不会把 UNM 提前 require 进去。
+// 开关存在 settings 里，线程只镜像它；换出来的地址逐条回来登记进 CORS 白名单。
 const neteaseBackend = createNeteaseBackend({
   broadcast: broadcastToWindows,
   // 和主线程里没人接的 rejection 同一个去处：写一份报告，不打断用户。
   onUnhandledRejection: (reason) => {
     crashLog.reportError('unhandledRejection', reason, { announceToUser: false });
   },
+  readAudioUnblockEnabled: () => readStoredBoolean(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, true),
+  writeAudioUnblockEnabled: (enabled) => store.set(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, Boolean(enabled)),
+  onAudioUnblockAudioUrl: (url) => neteaseUnblockMediaPolicy.register(url),
 });
 // 确定由本进程运行应用以后就开线程，让它先加载包，不等 ready：主线程接下来有一百多毫秒在等
 // Electron 自己初始化，线程正好用上。重复启动的实例和壁纸模式的跳板进程不运行应用，不开。
@@ -6054,6 +6085,9 @@ function createWindow(options = {}) {
   win.webContents.on('render-process-gone', (_event, details) => {
     // Whatever ended it, the page that may have been stuck is gone.
     noteWindowNotStuck(win);
+    // 渲染进程崩掉时导出的 finally 永远不会跑，把「导出按住节流」的旗标交回去；
+    // 窗口重建时 attach() 会按设置重算，这里只清旗标，不碰这个已经没了的窗口。
+    exportPaintHold = false;
     if (win.__reopeningWithoutMods) {
       // Ended on purpose by offerReopenWithoutMods, which loads the page again itself.
       win.__reopeningWithoutMods = false;
@@ -6125,6 +6159,8 @@ function createWindow(options = {}) {
       // setWindowButtonVisibility 只在 macOS 且窗口带红绿灯时有意义。
     }
   }
+  // 新窗口从「没有导出在跑」开始：上一个窗口的导出若崩在半路，旗标会把后台节流开关永久按死。
+  exportPaintHold = false;
   backgroundThrottling.attach(win);
   ensureTray();
   setMainWindowSkipTaskbarEnabled(mainWindowSkipTaskbarEnabled);
@@ -7174,6 +7210,22 @@ ipcMain.handle('reset-cache-directory', firstParty('reset-cache-directory', () =
 
 // What earlier versions downloaded, gone from this machine: up to 330MB nothing reads now. Once per
 // launch, off the startup path; a file that will not go (in use, read-only) is tried again next time.
+// 上次进程被硬杀/断电时留下的帧序列与音频临时文件没人删：开机扫一遍，超过 12 小时的孤儿清掉。
+// 只删两个我们自己开的根目录下的条目，且按修改时间判断，不会碰正在跑的东西。
+app.whenReady().then(() => setTimeout(() => {
+  const sweepRoots = [framesRootDir(), audioTempRootDir()];
+  const cutoff = Date.now() - 12 * 60 * 60 * 1000;
+  void Promise.all(sweepRoots.map(async (root) => {
+    const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
+    await Promise.all(entries.map(async (entry) => {
+      const target = path.join(root, entry.name);
+      const stats = await fsp.stat(target).catch(() => null);
+      if (!stats || stats.mtimeMs > cutoff) return;
+      await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+    }));
+  }));
+}, 12000));
+
 app.whenReady().then(() => setTimeout(() => {
   removeDownloadedLeftovers(getDownloadedModelsDirectory())
     .then(({ removed, bytes }) => {
@@ -7737,6 +7789,24 @@ ipcMain.handle('lyric-api-publish', (event, lyrics, offset, clipStartMs) => {
   return lyricApi.publishLyricData(lyrics, offset, clipStartMs);
 });
 
+// 内置音源（网易云的第三方音源替换）状态与开关。状态里不含任何凭据，只有开关、成功 / 失败计数与最近一次音源。
+// 实例在工作线程里（请求管线在那里），这里两个句柄都是往线程发一次回话。
+ipcMain.handle('netease-unblock-get-status', (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to read the built-in audio source status.');
+  }
+  return neteaseBackend.getAudioUnblockStatus();
+});
+
+ipcMain.handle('netease-unblock-set-enabled', async (event, enabled) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to change the built-in audio source state.');
+  }
+  const nextStatus = await neteaseBackend.setAudioUnblockEnabled(Boolean(enabled));
+  broadcastToWindows('netease-unblock-status-changed', nextStatus);
+  return nextStatus;
+});
+
 ipcMain.handle('discord-presence-get-status', (event) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to read Discord presence status.');
@@ -8096,6 +8166,7 @@ ipcMain.handle('video-export-choose-path', async (event, defaultName, extension,
     filters: [{ name: safeDisplayName, extensions: [safeExtension] }],
   });
 
+  lastVideoExportPath = result.canceled || !result.filePath ? null : result.filePath;
   return {
     canceled: result.canceled || !result.filePath,
     filePath: result.filePath || null,
@@ -8201,6 +8272,407 @@ ipcMain.handle('video-export-finish-file', (event, sessionId) => {
 ipcMain.handle('video-export-abort-file', (event, sessionId) => {
   assertTrustedVideoExportWriter(event);
   return videoExportFileWriter.abort(sessionId);
+});
+
+// ---- 精确录制（慢速采集 + ffmpeg 合成）----
+// 探测结果缓存一份；显式传 refresh 时重新探测（用户刚装完 ffmpeg 不用重启应用）。
+
+const resolvePreciseFfmpegStatus = async (refresh) => {
+  if (!refresh && preciseFfmpegStatus.available) return preciseFfmpegStatus;
+  preciseFfmpegProbe ??= preciseVideoExport.resolvePreciseFfmpeg({
+    envPath: process.env.FOLIA_PRECISE_FFMPEG_PATH,
+  });
+  preciseFfmpegStatus = await preciseFfmpegProbe;
+  if (!preciseFfmpegStatus.available) {
+    // 探测失败不缓存：用户可能随时把 ffmpeg 装好。
+    preciseFfmpegProbe = null;
+  }
+  return preciseFfmpegStatus;
+};
+
+ipcMain.handle('precise-video-export-ffmpeg-status', async (event, refresh) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to probe ffmpeg.');
+  }
+  return resolvePreciseFfmpegStatus(Boolean(refresh));
+});
+
+/**
+ * 逐帧渲染：一帧一张 JPEG。窗口内容由主进程截（渲染层只负责把这一帧摆好），
+ * 因此画面与屏幕上完全一致，且每帧都是完整渲染——不是录屏，掉了就是掉了。
+ */
+// 渲染录制的会话状态：帧目录只开一次，合成只认渲染层刚在保存对话框里选过的那个路径。
+let activePreciseFramesDir = null;
+let lastVideoExportPath = null;
+/** 本次导出已落盘的帧数与字节数：磁盘预算按实测均值算，别按最坏情况把整块盘判死。 */
+let activeFramesBytes = 0;
+let activeFramesCount = 0;
+/** 正在跑的合成：Esc 想停的时候要能一刀砍掉，否则 4K 编码能把人锁十几分钟。 */
+let activeComposeController = null;
+/** 合成还没建起 controller 就收到了取消：建起来那一刻立刻 abort，别让它白跑。 */
+let pendingComposeCancel = false;
+const framesRootDir = () => path.join(app.getPath('temp'), 'folia-precise-frames');
+const audioTempRootDir = () => path.join(app.getPath('temp'), 'folia-precise-export');
+/** Windows 路径不分大小写，逐字比较会把同一个目录判成两个。 */
+const samePath = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const normalize = value => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+};
+/** candidate 是否真的落在 root 里面：relative 判法挡得住 `..`、前缀撞名和绝对路径。 */
+const isInsideDir = (candidate, root) => {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+};
+/**
+ * 渲染录制期间不许 Chromium 把窗口降频：用户开渲之后多半会切走干活，
+ * 窗口一旦被遮挡，rAF 会被停掉，背景与可视化器整场冻住（成片只有频谱在动）。
+ */
+const setExportPaintHold = (win, hold) => {
+  exportPaintHold = hold;
+  // 两个方向都走一遍开关，而不是自己调 setBackgroundThrottling：
+  // 开关自己知道 applied 该是多少，也会把 active 广播给渲染层。绕开它直接关掉节流，
+  // 渲染层仍以为「后台节流开着」，导出中窗口被遮挡就会被判成 held，歌词与频谱整场冻住。
+  if (win && win.isDestroyed()) return;
+  backgroundThrottling.refresh();
+  backgroundThrottling.reapply();
+};
+/** 容器/编码不兼容（flac 进 mp4 这类）才算音轨问题，其它错误不该被降级掩盖。 */
+const isAudioMuxFailure = (error) => {
+  const text = `${error?.message || ''}`.toLowerCase();
+  return /codec|container|muxer|not currently supported|incompatible|tag not|not allowed in|incorrect codec|matches no streams/.test(text);
+};
+
+/**
+ * 渲染录制要多少临时盘：一帧 JPEG(95) 约 0.2 字节/像素，再留 1.5 倍余量。
+ * 1080p 一首歌上万帧就是几个 GB，开渲前先问清楚，别把系统盘写满。
+ */
+/**
+ * 估算还要多少临时盘。已经渲过一批帧就按实测均值外推（同一套可视化器、同一分辨率，
+ * 帧体积基本稳定）；一帧都没渲时才用 0.2 B/px 兜底。之前统一的 0.35 B/px + 1.2 余量
+ * 把 1080p 一首 4 分钟的歌估成 13 GB，实测只要 2 GB 多，等于用估算把用户挡在门外。
+ */
+const estimateFrameBytes = ({ width, height, frames, averageFrameBytes }) => {
+  const safeFrames = Number(frames) > 0 ? Number(frames) : 1;
+  const pixels = (Number(width) || 1920) * (Number(height) || 1080);
+  const measured = Number(averageFrameBytes);
+  const perFrame = Number.isFinite(measured) && measured > 0 ? measured : Math.max(100 * 1024, pixels * 0.2);
+  return Math.ceil(safeFrames * perFrame * 1.15);
+};
+
+ipcMain.handle('precise-video-export-ensure-space', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to check disk space.');
+  }
+  // 渲了几帧之后就知道这套画面的真实帧体积了：按实测均值算剩下的，
+  // 而不是一直用兜底系数把整首歌按最坏情况估一遍。
+  const averageFrameBytes = activeFramesCount >= 24 ? activeFramesBytes / activeFramesCount : 0;
+  const requiredBytes = estimateFrameBytes({ ...(payload || {}), averageFrameBytes });
+  try {
+    const stats = await fsp.statfs(app.getPath('temp'));
+    const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+    return { ok: !Number.isFinite(freeBytes) || freeBytes > requiredBytes, requiredBytes, freeBytes: Number.isFinite(freeBytes) ? freeBytes : null };
+  } catch {
+    // 拿不到磁盘信息就别挡人：让 ffmpeg 阶段自己报错。
+    return { ok: true, requiredBytes, freeBytes: null };
+  }
+});
+
+ipcMain.handle('precise-video-export-frames-dir', async (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to open a frame directory.');
+  }
+  const dir = path.join(framesRootDir(), `${Date.now()}-${process.pid}`);
+  await fsp.mkdir(dir, { recursive: true });
+  activePreciseFramesDir = dir;
+  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), true);
+  activeFramesBytes = 0;
+  activeFramesCount = 0;
+  return { dir };
+});
+
+ipcMain.handle('precise-video-export-capture-frame', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to capture a frame.');
+  }
+  const dir = typeof payload?.dir === 'string' ? payload.dir : '';
+  const index = Number(payload?.index);
+  if (!dir || !Number.isInteger(index) || index < 0) {
+    throw new Error('precise-video-export-capture-frame: invalid payload.');
+  }
+  // 只往本次导出自己开的目录里写，不接受渲染层给的任意路径。
+  if (!activePreciseFramesDir || !samePath(dir, activePreciseFramesDir)) {
+    throw new Error('precise-video-export-capture-frame: unknown frame directory.');
+  }
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) throw new Error('precise-video-export-capture-frame: no window.');
+  if (win.isMinimized()) win.restore();
+  if (win.isMinimized() || !win.isVisible()) {
+    // 刚 restore 的那一帧还没画出来，等一拍再截，免得拿到空图或上一帧。
+    win.showInactive();
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  let image = await win.webContents.capturePage();
+  if (image.isEmpty()) {
+    throw new Error('precise-video-export-capture-frame: the window produced an empty frame (minimized or occluded?).');
+  }
+  const width = Number(payload?.width) || 0;
+  const height = Number(payload?.height) || 0;
+  if (width > 0 && height > 0) {
+    // capturePage 给的是视图的物理像素，DPR 取整会差几像素：先按目标宽高比居中裁掉，
+    // 再缩放到成片尺寸，避免被拉伸。
+    const size = image.getSize();
+    const targetAspect = width / height;
+    const sourceAspect = size.width / size.height;
+    if (Math.abs(sourceAspect - targetAspect) > 0.002) {
+      const cropWidth = sourceAspect > targetAspect ? Math.round(size.height * targetAspect) : size.width;
+      const cropHeight = sourceAspect > targetAspect ? size.height : Math.round(size.width / targetAspect);
+      image = image.crop({
+        x: Math.round((size.width - cropWidth) / 2),
+        y: Math.round((size.height - cropHeight) / 2),
+        width: Math.max(2, cropWidth),
+        height: Math.max(2, cropHeight),
+      });
+    }
+    const cropped = image.getSize();
+    if (cropped.width !== width || cropped.height !== height) {
+      image = image.resize({ width, height, quality: 'best' });
+    }
+  }
+  // JPEG 而不是 PNG：1080p 一首歌要上万帧，PNG 一张 1–2 MB（十几 GB 临时盘），
+  // JPEG(95) 体积约十分之一、编码快一个数量级，过一遍 crf 18 的 H.264 之后肉眼看不出差别。
+  const file = path.join(dir, `frame-${String(index).padStart(6, '0')}.jpg`);
+  const jpeg = image.toJPEG(95);
+  await fsp.writeFile(file, jpeg);
+  activeFramesBytes += jpeg.length;
+  activeFramesCount += 1;
+  return { path: file, width: image.getSize().width, height: image.getSize().height };
+});
+
+/**
+ * 读音源的编码名（`Audio: mp3 (mp3float)` 里的 mp3）。
+ * ffmpeg 只给了输入、没有输出文件时会以非零码退出，这属于正常探测，只看 stderr。
+ */
+const probeAudioCodec = async ({ ffmpegPath, audioPath, signal }) => {
+  let text = '';
+  try {
+    await preciseVideoExport.runPreciseCompose({
+      ffmpegPath,
+      args: ['-hide_banner', '-nostdin', '-i', audioPath],
+      onStderr: chunk => {
+        text += chunk;
+      },
+      signal,
+    });
+  } catch (error) {
+    // 没有输出文件 → ffmpeg 以非零码退出，stderr 全文就是错误信息。
+    text += `${error?.message || ''}`;
+  }
+  const match = /Audio:\s*([a-zA-Z0-9_]+)/.exec(text);
+  return match ? match[1].toLowerCase() : '';
+};
+
+ipcMain.handle('precise-video-export-compose-frames', async (event, payload) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to compose a frame export.');
+  }
+  const status = await resolvePreciseFfmpegStatus(false);
+  if (!status.available || !status.path) {
+    throw new Error('Full ffmpeg is not available.');
+  }
+  // 帧已经全部落盘，编码期让窗口恢复正常降频策略。
+  const framesDir = typeof payload?.framesDir === 'string' ? payload.framesDir : '';
+  const outputPath = typeof payload?.outputPath === 'string' ? payload.outputPath : '';
+  if (!framesDir || !outputPath) {
+    throw new Error('precise-video-export-compose-frames: invalid payload.');
+  }
+  if (!activePreciseFramesDir || !samePath(framesDir, activePreciseFramesDir)) {
+    throw new Error('precise-video-export-compose-frames: unknown frame directory.');
+  }
+  // 输出路径必须是本窗口刚在保存对话框里选的那一个。
+  if (!lastVideoExportPath || !samePath(outputPath, lastVideoExportPath)) {
+    throw new Error('precise-video-export-compose-frames: unexpected output path.');
+  }
+  // 音源只能是本进程写进临时目录的那一份：前缀比较会被 `...-x\` 这种同胞目录骗过。
+  const audioInput = isInsideDir(payload?.audioInput, audioTempRootDir()) ? payload.audioInput : null;
+  // 参数都认下来了才交回节流：非法请求不该先把窗口的降频策略改回去再抛错。
+  setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
+  const frameOptions = {
+    framesDir,
+    audioInput,
+    outputPath,
+    fps: Number(payload?.fps) || 60,
+    width: Number(payload?.width) || 1920,
+    height: Number(payload?.height) || 1080,
+    durationSec: Number(payload?.durationSec) || 0,
+  };
+  // 音轨模式按音源编码决定：mp3/flac 硬 copy 进 mp4 会得到「有画面没声音」的文件——
+  // mp3 在 mp4 里不合规，很多播放器根本不解码那一轨。能直通的只有 aac/ac3/eac3。
+  let audioUsed = Boolean(audioInput);
+  // 控制器先建：探测也要能被取消，否则用户在探测那半秒里按的取消要等它跑完才生效。
+  const controller = new AbortController();
+  activeComposeController = controller;
+  if (pendingComposeCancel) {
+    pendingComposeCancel = false;
+    controller.abort();
+  }
+  const audioCodec = audioInput
+      ? await probeAudioCodec({ ffmpegPath: status.path, audioPath: audioInput, signal: controller.signal })
+      : '';
+  const firstAudioMode = audioInput ? preciseVideoExport.resolveFrameSequenceAudioMode(audioCodec) : 'none';
+  const composeOnce = (options) => preciseVideoExport.runPreciseCompose({
+    ffmpegPath: status.path,
+    args: preciseVideoExport.buildFrameSequenceArgs(options),
+    signal: controller.signal,
+  });
+  try {
+    try {
+      // aac/ac3 直通（音源逐位一致）；其它编码转 320k AAC。
+      await composeOnce({ ...frameOptions, audioMode: firstAudioMode });
+    } catch (firstError) {
+      if (!audioInput || controller.signal.aborted) throw firstError;
+      // 只有「容器不吃这个编码」才值得降级；帧缺失、磁盘满这类错误降级也救不回来，
+      // 只会把真正的原因吞掉。
+      if (!isAudioMuxFailure(firstError)) throw firstError;
+      if (firstAudioMode === 'aac') {
+        // 转码都进不去 mp4：放弃音轨，至少把画面交出来（渲染端会提示无声）。
+        audioUsed = false;
+        await composeOnce({ ...frameOptions, audioInput: null, audioMode: 'none' });
+      } else {
+        try {
+          // 直通失败 → 转 320k AAC 兜底。
+          await composeOnce({ ...frameOptions, audioMode: 'aac' });
+        } catch (aacError) {
+          if (controller.signal.aborted) throw aacError;
+          if (!isAudioMuxFailure(aacError)) throw aacError;
+          audioUsed = false;
+          await composeOnce({ ...frameOptions, audioInput: null, audioMode: 'none' });
+        }
+      }
+    }
+  } catch (error) {
+    // 失败（含被取消）就把半成品删掉：留一个播不了的 mp4 比没有更糟。
+    activeComposeController = null;
+    await fsp.rm(outputPath, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    activeComposeController = null;
+    pendingComposeCancel = false;
+  }
+  const stat = await fsp.stat(outputPath).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size < 1024) {
+    await fsp.rm(outputPath, { force: true }).catch(() => {});
+    throw new Error('ffmpeg produced an empty file.');
+  }
+  if (audioInput) await fsp.rm(audioInput, { force: true }).catch(() => {});
+  return { size: stat.size, audioUsed };
+});
+
+ipcMain.handle('precise-video-export-cancel-compose', async (event) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to cancel a compose.');
+  }
+  if (activeComposeController) {
+    activeComposeController.abort();
+    return true;
+  }
+  // 渲染端刚进 finalizing、controller 还没建起来：记下来，建起来就 abort，
+  // 否则这几百毫秒里的取消会石沉大海，最后还报「成功」。
+  pendingComposeCancel = true;
+  return true;
+});
+
+// 任务栏进度条：渲染期间界面是隐藏 chrome + 点击穿透的，屏幕上放不下任何提示，
+// 但任务栏上的进度是窗口外面的东西，不会被截进成片。
+ipcMain.handle('precise-video-export-progress', async (event, value) => {
+  if (!isTrustedMainWindowContents(event.sender)) return false;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return false;
+  const numeric = Number(value);
+  // 2 是 Electron 的「不确定进度」，不能被夹成 1——那在任务栏上就是满格绿色，
+  // 等于告诉用户已经完成了。倒计时与 ffmpeg 合成这两段都靠它。
+  if (numeric === 2) {
+    win.setProgressBar(2);
+    return true;
+  }
+  win.setProgressBar(Number.isFinite(numeric) ? Math.min(1, Math.max(-1, numeric)) : -1);
+  return true;
+});
+
+ipcMain.handle('precise-video-export-remove-frames', async (event, dir) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to remove a frame directory.');
+  }
+  if (typeof dir !== 'string' || !dir) return false;
+  // 只删自己开在临时目录下的那一份。
+  if (!isInsideDir(dir, framesRootDir())) return false;
+  await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  if (activePreciseFramesDir && samePath(activePreciseFramesDir, dir)) {
+    activePreciseFramesDir = null;
+    activeFramesBytes = 0;
+    activeFramesCount = 0;
+    setExportPaintHold(BrowserWindow.fromWebContents(event.sender), false);
+  }
+  return true;
+});
+
+ipcMain.handle('precise-video-export-remove-audio-temp', async (event, audioPath) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to remove a temp audio file.');
+  }
+  if (typeof audioPath !== 'string' || !audioPath) return false;
+  if (!isInsideDir(audioPath, audioTempRootDir())) return false;
+  await fsp.rm(audioPath, { force: true }).catch(() => {});
+  return true;
+});
+
+/** 把渲染层给的音频字节落到临时文件（原始音源：本地文件 / 在线 URL 由渲染层先取回）。 */
+ipcMain.handle('precise-video-export-write-audio-temp', async (event, name, data) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to write a temp audio file.');
+  }
+  const safeName = typeof name === 'string' && name.trim() ? name.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '_') : 'audio';
+  const tempDir = path.join(app.getPath('temp'), 'folia-precise-export');
+  await fsp.mkdir(tempDir, { recursive: true });
+  const target = path.join(tempDir, `${Date.now()}-${safeName}`);
+  await fsp.writeFile(target, Buffer.from(data.buffer || data, data.byteOffset || 0, data.byteLength || data.length));
+  return { path: target };
+});
+
+// 离线逐帧渲染：用完整版 ffmpeg 把任意音源解码成 16bit 单声道 WAV（渲染层做频谱），
+// 再解码成 PNG 帧序列由渲染层按时间索引取帧。
+ipcMain.handle('precise-video-export-decode-audio-wav', async (event, audioPath) => {
+  if (!isTrustedMainWindowContents(event.sender)) {
+    throw new Error('Untrusted renderer attempted to decode audio.');
+  }
+  const status = await resolvePreciseFfmpegStatus(false);
+  if (!status.available || !status.path) {
+    throw new Error('Full ffmpeg is not available.');
+  }
+  // 只解码本进程刚写下的音源临时文件，不接受任意本地路径（那是任意文件读取）。
+  if (!isInsideDir(audioPath, audioTempRootDir())) {
+    throw new Error('precise-video-export-decode-audio-wav: audio file is outside the temp directory.');
+  }
+  const tempDir = audioTempRootDir();
+  await fsp.mkdir(tempDir, { recursive: true });
+  const outPath = path.join(tempDir, `decoded-${Date.now()}.wav`);
+  try {
+    await preciseVideoExport.runPreciseCompose({
+      ffmpegPath: status.path,
+      args: ['-hide_banner', '-nostdin', '-y', '-i', audioPath, '-ac', '1', '-ar', '44100', '-c:a', 'pcm_s16le', '-f', 'wav', outPath],
+    });
+    // 解码产物只在这一次调用里有意义：读进内存就删，别每次渲染往临时目录留十几 MB。
+    const bytes = await fsp.readFile(outPath);
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  } finally {
+    // ffmpeg 失败、readFile 报错（EBUSY/大文件）都要删：这条路径以前会把几十 MB 的 wav
+    // 永远留在临时目录里，而没有任何清理会扫到这个根目录。
+    await fsp.rm(outPath, { force: true }).catch(() => {});
+  }
 });
 
 ipcMain.handle('debug-get-rendered-fonts', async (event, selector) => {

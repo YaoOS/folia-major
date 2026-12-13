@@ -3,6 +3,7 @@ import type { MotionValue } from 'framer-motion';
 import type { Filter } from 'pixi.js';
 import type { AudioBands, LumiereTuning, LyricRenderScale, Theme } from '../../../types';
 import { PixiSceneCache } from '../pixiSceneCache';
+import { isVisualizerRenderable } from '../visualizerRenderVisibility';
 import { loadPixi } from '../pixi/loadPixi';
 import { linkPixiPrograms } from '../pixi/pixiProgramLinks';
 import { makePixiContext } from '../pixi/pixiWebGLContext';
@@ -198,7 +199,9 @@ export class LumierePixiRuntime {
         this.app.canvas.style.cssText = 'width:100%;height:100%;display:block';
         this.app.ticker.add(this.renderFrame);
         this.resizeObserver = new ResizeObserver(() => {
-            if (this.destroyed || !this.resizeToHost(false)) return;
+            // 隐藏期间的尺寸变化（归零）不重建场景：那时画出来也没人看，重建一次很贵。
+            if (this.destroyed || !isVisualizerRenderable(this.options.host)) return;
+            if (!this.resizeToHost(false)) return;
             if (this.options.paused) this.renderOnce();
         });
         this.resizeObserver.observe(this.options.host);
@@ -287,6 +290,8 @@ export class LumierePixiRuntime {
 
     private renderFrame = () => {
         if (this.destroyed) return;
+        // 被切走的后台页 / 隐藏的容器里不画：Pixi 的 ticker 不会因为 CSS 隐藏而停下。
+        if (!isVisualizerRenderable(this.options.host)) return;
         const time = this.options.currentTime.get();
         this.audio.sample(performance.now(), this.options.paused);
         this.songSwap.advance();

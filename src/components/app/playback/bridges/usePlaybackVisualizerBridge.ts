@@ -14,6 +14,7 @@ import {
     handoffProgress,
     lyricCurrentTime,
 } from '../../../../stores/motionSignals';
+import { offlineRenderCapture } from '../../../../stores/offlineRenderCapture';
 import { getTransitionHandoffProgress } from '../../../../services/automix/transitionCue';
 import { omni } from '../../../../services/onlineMusic/omni';
 import { tickBeatFx } from '../../../../services/beatFx/beatFxLive';
@@ -202,6 +203,9 @@ export function usePlaybackVisualizerBridge({
     useEffect(() => {
         if (typeof document === 'undefined') return undefined;
         const syncPausedDeck = (event: Event) => {
+            // 逐帧驱动期间歌词读头归渲染器写：这里再按 seeked 写一次，
+            // 画面上的歌词就会在两行之间来回跳。
+            if (offlineRenderCapture.frameDriving) return;
             const element = audioRef.current;
             if (!element || event.target !== element || !element.paused) return;
             const { ownsClock, lyrics: displayedLyrics } = pausedDeckSyncRef.current;
@@ -227,6 +231,9 @@ export function usePlaybackVisualizerBridge({
     }, [audioRef, getDisplayElement, lyricClipStartSec]);
 
     const updateLoop = useCallback(() => {
+        // 逐帧驱动期间时钟与频段全部归渲染器所有：本循环每帧都在覆盖同一批信号，两边交替写入
+        // 会让画面上的频谱在真实值和待机呼吸之间来回闪（暂停的播放元素没有信号）。
+        if (offlineRenderCapture.frameDriving) return;
         // 后台节流 holds the lyric animation while the window is minimised or hidden: the clocks below
         // keep running, while the lyric read-head, the line and the audio bands stay where they are
         // until the window is back on screen (the pass that lets go catches them up).

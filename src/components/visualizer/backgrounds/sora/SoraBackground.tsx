@@ -4,6 +4,7 @@ import * as twgl from 'twgl.js';
 import { Theme } from '../../../../types';
 import { parseColorChannels } from '../../colorMix';
 import { useBlendedColors } from '../useBlendedColors';
+import { offlineRenderCapture } from '../../../../stores/offlineRenderCapture';
 
 // src/components/visualizer/backgrounds/sora/SoraBackground.tsx
 // SoraBackground component is a shader-based space starfield background.
@@ -152,6 +153,9 @@ const SoraBackground: React.FC<SoraBackgroundProps> = ({ theme, isDaylight, paus
     const bufferInfo = twgl.createBufferInfoFromArrays(gl, arrays);
 
     let lastTimestamp: number | null = null;
+    // 时钟身份：真实时钟与离线虚拟时钟不能互相比差。导出收尾时两边的值相差上千秒，
+    // 直接相减会让星点相位瞬移一大截（多次导出还会累积）。
+    let lastClockOffline: boolean | null = null;
 
     // While paused, render only when inputs or dimensions change.
     const invalidate = () => {
@@ -160,13 +164,25 @@ const SoraBackground: React.FC<SoraBackgroundProps> = ({ theme, isDaylight, paus
       }
     };
 
-    const render = (now: number) => {
+    const render = () => {
       animationRef.current = null;
-      if (!pausedRef.current && lastTimestamp !== null) {
-        const delta = (now - lastTimestamp) / 1000;
+      // 读 performance.now() 而不是 rAF 传进来的 timestamp：渲染录制期间它被换成虚拟时钟，
+      // 星点每帧只前进 1/60 秒；否则一帧真花上 200ms，成片里背景就跑快十倍。
+      const now = performance.now();
+      // 渲染录制时播放是停住的，但成片里的星空不能跟着停：这时由渲染循环逐帧驱动，
+      // 一帧前进 1/60 秒，和视频时间一比一。
+      const offline = offlineRenderCapture.active;
+      if (offline !== lastClockOffline) {
+        lastClockOffline = offline;
+        lastTimestamp = null;
+      }
+      const held = pausedRef.current && !offline;
+      if (!held && lastTimestamp !== null) {
+        // 夹住单帧步长：rAF 停摆（窗口被遮住、导出收尾）后的第一帧不该补一个全长 delta。
+        const delta = Math.min(0.1, Math.max(0, (now - lastTimestamp) / 1000));
         timeRef.current += delta;
       }
-      lastTimestamp = pausedRef.current ? null : now;
+      lastTimestamp = held ? null : now;
 
       twgl.resizeCanvasToDisplaySize(canvas);
       gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
@@ -193,15 +209,19 @@ const SoraBackground: React.FC<SoraBackgroundProps> = ({ theme, isDaylight, paus
       
       twgl.drawBufferInfo(gl, bufferInfo, gl.POINTS);
 
-      if (!pausedRef.current) invalidate();
+      if (!held) invalidate();
     };
 
     const resizeObserver = new ResizeObserver(invalidate);
     resizeObserver.observe(canvas);
     invalidateRef.current = invalidate;
+    // 暂停时这个循环会停掉自己的 rAF（held 分支不再 invalidate）。渲染录制在暂停之后才开始
+    // 逐帧截图，只能靠这个通道把它叫醒；窗口尺寸没变时 ResizeObserver 不会帮忙。
+    const unsubscribeCaptureWake = offlineRenderCapture.subscribe(invalidate);
     invalidate();
 
     return () => {
+      unsubscribeCaptureWake();
       invalidateRef.current = null;
       resizeObserver.disconnect();
       if (animationRef.current !== null) {

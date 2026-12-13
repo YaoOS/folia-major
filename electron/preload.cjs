@@ -245,6 +245,14 @@ contextBridge.exposeInMainWorld('electron', {
         ipcRenderer.on('lyric-api-status-changed', listener);
         return () => ipcRenderer.removeListener('lyric-api-status-changed', listener);
     },
+    // 内置音源（UnblockNeteaseMusic）：登录网易云后由主进程在本地 API 里换掉网易给不出的播放地址。
+    getNeteaseUnblockStatus: () => ipcRenderer.invoke('netease-unblock-get-status'),
+    setNeteaseUnblockEnabled: (enabled) => ipcRenderer.invoke('netease-unblock-set-enabled', enabled),
+    onNeteaseUnblockStatusChanged: (callback) => {
+        const listener = (_event, status) => callback(status);
+        ipcRenderer.on('netease-unblock-status-changed', listener);
+        return () => ipcRenderer.removeListener('netease-unblock-status-changed', listener);
+    },
     getDiscordPresenceStatus: () => ipcRenderer.invoke('discord-presence-get-status'),
     publishDiscordPresenceSnapshot: (snapshot) => ipcRenderer.invoke('discord-presence-publish-snapshot', snapshot),
     getPlaybackSyncBridgeStatus: () => ipcRenderer.invoke('playback-sync-bridge-get-status'),
@@ -321,6 +329,18 @@ contextBridge.exposeInMainWorld('electron', {
     appendVideoExportChunk: (sessionId, data) => ipcRenderer.invoke('video-export-append-chunk', sessionId, data),
     finishVideoExportFile: (sessionId) => ipcRenderer.invoke('video-export-finish-file', sessionId),
     abortVideoExportFile: (sessionId) => ipcRenderer.invoke('video-export-abort-file', sessionId),
+    // 精确录制（慢速采集 + ffmpeg 合成）。
+    getPreciseFfmpegStatus: (refresh) => ipcRenderer.invoke('precise-video-export-ffmpeg-status', refresh),
+    writePreciseExportAudioTemp: (name, data) => ipcRenderer.invoke('precise-video-export-write-audio-temp', name, data),
+    decodePreciseExportAudioWav: (audioPath) => ipcRenderer.invoke('precise-video-export-decode-audio-wav', audioPath),
+    ensurePreciseExportSpace: (payload) => ipcRenderer.invoke('precise-video-export-ensure-space', payload),
+    openPreciseExportFramesDir: () => ipcRenderer.invoke('precise-video-export-frames-dir'),
+    capturePreciseExportFrame: (payload) => ipcRenderer.invoke('precise-video-export-capture-frame', payload),
+    composePreciseExportFrames: (payload) => ipcRenderer.invoke('precise-video-export-compose-frames', payload),
+    removePreciseExportFramesDir: (dir) => ipcRenderer.invoke('precise-video-export-remove-frames', dir),
+    removePreciseExportAudioTemp: (audioPath) => ipcRenderer.invoke('precise-video-export-remove-audio-temp', audioPath),
+    cancelPreciseCompose: () => ipcRenderer.invoke('precise-video-export-cancel-compose'),
+    reportPreciseExportProgress: (value) => ipcRenderer.invoke('precise-video-export-progress', value),
     getStageStatus: () => ipcRenderer.invoke('stage-get-status'),
     setStageEnabled: (enabled) => ipcRenderer.invoke('stage-set-enabled', enabled),
     regenerateStageToken: () => ipcRenderer.invoke('stage-regenerate-token'),

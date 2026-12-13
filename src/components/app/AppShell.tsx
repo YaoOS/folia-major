@@ -17,6 +17,7 @@ import {
     CLICK_THROUGH_UNLOCK_BUTTON_GAP,
     CLICK_THROUGH_UNLOCK_BUTTON_WIDTH,
     NATIVE_TRAFFIC_LIGHTS_RESERVED_WIDTH,
+    WINDOW_CONTROL_BUTTON_WIDTH,
     resolveWindowControlsExtent,
 } from '../../utils/clickThroughUnlockHotspot';
 import type { FoliumLayoutRect } from '../../mods/folium/contract';
@@ -38,6 +39,9 @@ type AppShellProps = {
     onClickThroughTransportAction: (action: TransportButtonAction) => void;
     isDaylight: boolean;
     theme: Theme;
+    /** 精确录制：离线逐帧渲染 + ffmpeg 合成（需要完整版 ffmpeg，主进程探测后由 App 传入）。 */
+    onPreciseRecordVideo?: () => void;
+    isPreciseVideoRecording?: boolean;
     audioElement: React.ReactNode;
     children: React.ReactNode;
 };
@@ -68,6 +72,8 @@ const AppShell: React.FC<AppShellProps> = ({
     onToggleMainWindowClickThrough,
     onClickThroughTransportAction,
     isDaylight,
+    onPreciseRecordVideo,
+    isPreciseVideoRecording,
     theme,
     audioElement,
     children,
@@ -82,6 +88,8 @@ const AppShell: React.FC<AppShellProps> = ({
     const [isWindowMaximized, setIsWindowMaximized] = useState(false);
     const [isWindowFullscreen, setIsWindowFullscreen] = useState(false);
     const hasFullscreenTitlebarButton = isElectronWindow && !hideFullscreenButton;
+    // 标题栏里多出来的渲染录制按钮也占一颗 44px，锁和切歌组要一起让开，否则会压在录制按钮上。
+    const titlebarRecordButtons = onPreciseRecordVideo ? 1 : 0;
     const playerHeaderBlur = usePlayerChromeSettingsStore(state => state.playerHeaderBlur);
     // 窗口按钮靠左时，锁和切歌按钮照镜像排在它们右边，离窗口左缘的距离与靠右时离右缘的一样。
     const titlebarSide = usePlayerChromeSettingsStore(state => state.titlebarSide);
@@ -92,7 +100,7 @@ const AppShell: React.FC<AppShellProps> = ({
         hasFullscreenButton: hasFullscreenTitlebarButton,
         nativeTrafficLights,
         side: titlebarSide,
-    });
+    }) + titlebarRecordButtons * WINDOW_CONTROL_BUTTON_WIDTH;
     const titlebarEdge = leftControls ? 'left' : 'right';
     const clickThroughLockOffset = windowControlsExtent + CLICK_THROUGH_UNLOCK_BUTTON_GAP;
     const clickThroughMediaOffset = clickThroughLockOffset + CLICK_THROUGH_UNLOCK_BUTTON_WIDTH + CLICK_THROUGH_MEDIA_CONTROLS_GAP;
@@ -275,6 +283,8 @@ const AppShell: React.FC<AppShellProps> = ({
                                 isDaylight={isDaylight}
                                 isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
                                 hideFullscreenButton={hideFullscreenButton}
+                                onPreciseRecordVideo={onPreciseRecordVideo}
+                                isPreciseVideoRecording={isPreciseVideoRecording}
                             />
                         </div>
                     </div>

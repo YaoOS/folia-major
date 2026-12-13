@@ -16,8 +16,14 @@ exports.default = async (context) => {
   );
   await prepareBundledFfmpeg({ platform: context.electronPlatformName, arch });
   // The analysis models' runtime (electron/analysis/mnn.cjs), built from the pinned MNN source.
-  const { prepareBundledMnn } = await import("./buildMnnRuntime.mjs");
-  await prepareBundledMnn({ platform: context.electronPlatformName, arch });
+  // 需要 Visual Studio（MSVC + CMake 的 -A x64）。没有它的机器用 FOLIA_SKIP_MNN_BUILD=1 跳过：
+  // 包里就不带 resources/mnn，随后的模型分析（节拍、分轨）一直答不可用，其余功能照常。
+  if (process.env.FOLIA_SKIP_MNN_BUILD === "1") {
+    console.warn("[beforePack] FOLIA_SKIP_MNN_BUILD=1: 跳过 MNN 运行库构建，打包里不会有 resources/mnn");
+  } else {
+    const { prepareBundledMnn } = await import("./buildMnnRuntime.mjs");
+    await prepareBundledMnn({ platform: context.electronPlatformName, arch });
+  }
   // The two models (Beat This! final0, htdemucs), verified against shared/modelManifest.json; one
   // file each for every platform.
   const { prepareBundledModels } = await import("./fetchModels.mjs");
@@ -30,8 +36,14 @@ exports.default = async (context) => {
   else console.log(`[steam-audio] no library for ${context.electronPlatformName}-${arch}, skipped`);
   if (context.electronPlatformName === 'win32') {
     // The Apple Music WebView2 host (electron/appleMusic/windows), compiled with MSBuild.
-    const { prepareWindowsCompanion } = require('../electron/appleMusic/windows/prepareBundle.cjs');
-    prepareWindowsCompanion({ arch, projectRoot: context.packager.projectDir });
+    // 同样要 Visual Studio（.NET 桌面工作负载）；没有它的机器用 FOLIA_SKIP_WINDOWS_COMPANION=1 跳过，
+    // 包里就不带这个原生的 Apple Music 宿主，Apple Music 的网页登录桥在这台机器上不可用，其余功能照常。
+    if (process.env.FOLIA_SKIP_WINDOWS_COMPANION === "1") {
+      console.warn("[beforePack] FOLIA_SKIP_WINDOWS_COMPANION=1: 跳过 Apple Music WebView2 宿主构建");
+    } else {
+      const { prepareWindowsCompanion } = require('../electron/appleMusic/windows/prepareBundle.cjs');
+      prepareWindowsCompanion({ arch, projectRoot: context.packager.projectDir });
+    }
   }
   if (context.electronPlatformName === 'darwin') {
     const { prepareMacCompanion } = require('../electron/appleMusic/macos/prepareBundle.cjs');

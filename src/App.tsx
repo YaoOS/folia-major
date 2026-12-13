@@ -113,6 +113,8 @@ import { useSleepTimer } from './hooks/useSleepTimer';
 import { useProviderNotices } from './components/app/useProviderNotices';
 import { useLocalLibraryAutoScan } from './hooks/useLocalLibraryAutoScan';
 import { useElectronVideoExportController } from './hooks/useElectronVideoExportController';
+import { usePreciseVideoExport } from './hooks/usePreciseVideoExport';
+import { readDesktopVideoExportPreset } from './utils/videoExportPresetSelection';
 import { useElectronWindowPlaybackHandoff } from './components/app/playback/restore/useElectronWindowPlaybackHandoff';
 import { useMediaSessionBridge } from './hooks/useMediaSessionBridge';
 import { usePlayerChromeAutoHide } from './hooks/usePlayerChromeAutoHide';
@@ -148,7 +150,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { clampMediaVolume, toSafeRemoteUrl } from './utils/appPlaybackHelpers';
 import { hasLoopedToStart } from './services/playedTrackCache';
 import { getOnlineProviderIdForSong, isLocalPlaybackSong, isNavidromePlaybackSong, isStagePlaybackSong } from './utils/appPlaybackGuards';
-import { writeLyricOffset } from './utils/lyrics/lyricOffsetMemory';
+import { writeLyricOffsetForSong } from './utils/lyrics/lyricOffsetMemory';
+import { clampLyricTimelineOffset } from './utils/lyrics/timelineOffset';
 import { FALLBACK_AI_DUAL_THEME } from './services/themeSanitizer';
 import { BASE_DUAL_THEME, DAYLIGHT_THEME, DEFAULT_THEME } from './services/baseThemes';
 import { initializeSyncCoordinator } from './services/sync/syncCoordinator';
@@ -558,8 +561,10 @@ export default function App() {
     const setLyricsStable = useCallback((nextLyrics: LyricData | null) => setLyricsRef.current(nextLyrics), []);
 
     const handleLyricTimelineOffsetChange = useCallback((offsetMs: number) => {
-        setLyricTimelineOffsetMs(offsetMs);
-        writeLyricOffset(currentSongFullRef.current?.id, offsetMs);
+        // 越界的手输值在这里就收口，界面、播放与记忆三处看到的都是同一个数。
+        const nextOffsetMs = clampLyricTimelineOffset(offsetMs);
+        setLyricTimelineOffsetMs(nextOffsetMs);
+        writeLyricOffsetForSong(currentSongFullRef.current, nextOffsetMs);
     }, []);
 
     // What every lyric consumer (visualizers, OBS source, Stage/Remote mirrors, lyric API) actually
@@ -1450,9 +1455,11 @@ export default function App() {
     useHifiMediaSessionKeepAlive();
     useHifiWebRouteNotice();
 
+    // 实时录制不再有按钮，但 exportState 仍要喂给 OBS / Stage 的状态镜像。
     const {
         exportState,
         handleExportCommand,
+        isRecording: isVideoRecording,
     } = useElectronVideoExportController({
         isElectronWindow,
         audioRef,
@@ -1460,6 +1467,23 @@ export default function App() {
         pausePlayback,
         resumePlayback,
     });
+
+    // 渲染录制：逐帧离线渲染成 PNG 序列，再由 ffmpeg 按 60fps 合成。与实时导出互斥（两边各自有 runningRef，这里再挡一层）。
+    const {
+        startPreciseExport,
+        preciseFfmpegAvailable,
+        isPreciseRecording,
+    } = usePreciseVideoExport({
+        isElectronWindow,
+        audioRef,
+        navigateToPlayer,
+        pausePlayback,
+        resumePlayback,
+    });
+    const startPreciseRecording = useCallback(() => {
+        if (isVideoRecording) return;
+        startPreciseExport(readDesktopVideoExportPreset());
+    }, [isVideoRecording, startPreciseExport]);
 
     useStagePlayerSearchBridge();
 
@@ -2751,6 +2775,8 @@ export default function App() {
             isMainWindowClickThroughEnabled={isMainWindowClickThroughEnabled}
             showMainWindowClickThroughToggle={isMainWindowClickThroughEnabled ? isClickThroughToggleHotspotActive : isTitlebarRevealed}
             isDaylight={isDaylight}
+            onPreciseRecordVideo={isElectronWindow && preciseFfmpegAvailable ? startPreciseRecording : undefined}
+            isPreciseVideoRecording={isPreciseRecording}
             theme={theme}
             onToggleMainWindowClickThrough={() => {
                 const nextEnabled = !isMainWindowClickThroughEnabled;
