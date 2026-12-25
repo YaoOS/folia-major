@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { usePlaybackReportReady } from '../../../../services/onlineMusic/playbackReportGate';
-import { useAudioSettingsStore } from '../../../../stores/useAudioSettingsStore';
+import { usePlaybackReportOffered, usePlaybackReportReady, getPlaybackReportSettingProviderId } from '../../../../services/onlineMusic/playbackReportGate';
+import { useAudioSettingsStore, isPlaybackReportEnabled } from '../../../../stores/useAudioSettingsStore';
 import { usePlayerChromeSettingsStore } from '../../../../stores/usePlayerChromeSettingsStore';
 import { useStageSettingsStore } from '../../../../stores/useStageSettingsStore';
 import { Button, CopyValue, Group, Reveal, Row, Status, Toggle, Value, type SettingsOptionDef } from '../kit';
@@ -32,10 +32,17 @@ const IntegrationPage: React.FC = () => {
     const transparentPlayerBackground = usePlayerChromeSettingsStore(state => state.transparentPlayerBackground);
     const obsKeepAnimation = useStageSettingsStore(state => state.obsKeepMainWindowAnimation);
     const setObsKeepAnimation = useStageSettingsStore(state => state.handleToggleObsKeepMainWindowAnimation);
-    const scrobbleEnabled = useAudioSettingsStore(state => state.neteaseScrobbleEnabled);
-    const setScrobbleEnabled = useAudioSettingsStore(state => state.handleToggleNeteaseScrobble);
     // Subscribed to, so the row follows the reporting account signing in or out while the page is open.
     const canScrobble = usePlaybackReportReady();
+    // No source takes listening reports (none registered that declares them): the row is not drawn (plan §7.1).
+    const scrobbleOffered = usePlaybackReportOffered();
+    // The setting is stored per source (Folium 2.0 S1); the one row is the setting of the source that takes reports.
+    const scrobbleSourceId = getPlaybackReportSettingProviderId();
+    const scrobbleEnabled = useAudioSettingsStore(state => isPlaybackReportEnabled(state, scrobbleSourceId));
+    const handleSetPlaybackReport = useAudioSettingsStore(state => state.handleSetPlaybackReport);
+    const setScrobbleEnabled = (enable: boolean) => {
+        if (scrobbleSourceId) handleSetPlaybackReport(scrobbleSourceId, enable);
+    };
 
     return (
         <>
@@ -60,13 +67,15 @@ const IntegrationPage: React.FC = () => {
                         <NeteaseUnblockRow />
                     </>
                 )}
-                <Row
-                    option={O.scrobble}
-                    hint={t(canScrobble ? 'options.neteaseScrobbleDesc' : 'options.neteaseScrobbleSignInHint')}
-                    disabled={!canScrobble}
-                >
-                    <Toggle checked={scrobbleEnabled} onChange={setScrobbleEnabled} />
-                </Row>
+                {scrobbleOffered && (
+                    <Row
+                        option={O.scrobble}
+                        hint={t(canScrobble ? 'options.neteaseScrobbleDesc' : 'options.neteaseScrobbleSignInHint')}
+                        disabled={!canScrobble}
+                    >
+                        <Toggle checked={scrobbleEnabled} onChange={setScrobbleEnabled} />
+                    </Row>
+                )}
             </Group>
 
             <Group def={STREAMING}>

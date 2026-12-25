@@ -1,31 +1,35 @@
 import { getOnlineMusicProvider } from '../../services/onlineMusic/providerRegistry';
-import { useOnlineProviderAccountStore } from '../../stores/useOnlineProviderAccountStore';
+import { isParticipantReady, participantRoute } from '../../services/onlineMusic/crossSource';
 import type { AmllDbPlatform, LyricData, LyricProviderSource, SongResult } from '../../types';
-import type { ChorusRange, ProviderLyricsResult } from '../../types/onlineMusic';
-import { calculateMatchScore } from './matchScore';
-import { searchQQLyrics, fetchQQLyrics } from '../../services/onlineMusic/qq/qqLyricProvider';
+import { calculateMatchScore, calculateMatchScoreDetails, type MatchAliases } from './matchScore';
+import { getMatchArtistAliases, isNearAliasCandidate } from './matchAliases';
 import { fetchAmllDbLyrics, getAmllDbMusicIds, searchAmllDbSongs } from './providers/amllDbProvider';
 import { buildAmllDbSearchQueries, toAmllDbSongResults } from './amllDbCandidates';
-import { applyChorusRangesByTime } from './chorusEffects';
+import { applyChorusRangesByTime, type ChorusRange } from './chorusEffects';
 import { hasRenderableLyrics } from './validity';
-import { LYRIC_SOURCE_IDS, getLyricSource } from './lyricSources';
+import {
+    getLyricSourceFallback,
+    getLyricSourceFallbackAccess,
+    getLyricSourceFallbackPolicy,
+    getLyricSourceOwnAccess,
+    type LyricMatchSearchTarget,
+    type LyricSourceAccess,
+    type LyricSourceCallOutcome,
+    type LyricSourceFallbackPriority,
+    type LyricSourceLyrics,
+} from './lyricSources';
 
 // src/utils/lyrics/lyricMatchSources.ts
 // How each lyric source of lyricSources.ts is searched and fetched: for the match windows, for
-// the automatic pick and for the metadata search.
+// the automatic pick and for the metadata search. A platform source is reached through its
+// provider, unless its own folder registered how else (registerLyricSourceAccess); AMLL DB, the
+// host's own source, is reached here.
+
+export type { LyricMatchSearchTarget, LyricSourceAccess, LyricSourceLyrics };
 
 const AMLL_DB_SEARCH_PAGE_SIZE = 50;
 const AMLL_DB_MAX_RESULTS = 20;
 const MATCH_WINDOW_SEARCH_LIMIT = 50;
-// QQ's search has only ever been asked for one page of 20 songs at most.
-const QQ_SEARCH_PAGE_MAX = 20;
-
-export type LyricMatchSearchTarget = {
-    title: string;
-    artist: string;
-    durationMs: number;
-    album?: string;
-};
 
 export type LyricMatchFetchResult = {
     lyrics: LyricData | null;
@@ -33,42 +37,88 @@ export type LyricMatchFetchResult = {
     matchedLyricsProviderPlatform?: AmllDbPlatform;
 };
 
-// What a source gives for one song. A lyric from AMLL DB names the platform it was kept under.
-export type LyricSourceLyrics = ProviderLyricsResult & { matchedLyricsProviderPlatform?: AmllDbPlatform };
+// Whether the source takes part in the lyric match now (crossSource.ts): its platform is there and set up,
+// and signed in where it answers only with an account. A source that is not registered does not.
+export const isLyricMatchSourceOffered = (source: LyricProviderSource): boolean => isParticipantReady('lyrics', source);
 
-export interface LyricSourceAccess {
-    /**
-     * The source's songs for `query`, `limit` of them at most. `target` is the song being matched,
-     * for a source that has to choose its candidates itself.
-     */
-    search(query: string, limit: number, target: LyricMatchSearchTarget): Promise<SongResult[]>;
-    /**
-     * The lyrics of one of the source's songs, or null when the source cannot be asked.
-     * `lent.chorusRanges` are chorus ranges found elsewhere, for a fetch that marks the chorus itself.
-     */
-    fetch(song: SongResult, lent: { chorusRanges: ChorusRange[] }): Promise<LyricSourceLyrics | null>;
-    /** What the source knows a song by, as text: two songs with one key are the same song there. */
-    songKey(song: Pick<SongResult, 'id' | 'qqMid' | 'kgHash'>): string;
-    /**
-     * Set when a song's id alone is enough to fetch its lyrics: gives the id to fetch with, or
-     * null when `songId` cannot be one of the source's. Without it, a song picked for the source
-     * is looked for among the source's search results.
-     */
-    knownById?(songId: number | string): number | string | null;
-    /** True when the chorus ranges it gives are kept, to be lent to a fetch that marks the chorus itself. */
-    sharesChorusRanges?: boolean;
-    /** True when its fetch has marked the chorus already, from the ranges lent to it or from its own text. */
-    marksChorusOnFetch?: boolean;
-}
+// The online platform AMLL DB keeps a lyric under, by AMLL DB's own name for it: its chorus ranges are that
+// platform's to give.
+const AMLL_DB_PLATFORM_SOURCES: Record<AmllDbPlatform, LyricProviderSource> = { ncm: 'netease', qq: 'qq' };
 
-// A source that needs an account is a source only while one is signed in.
-export const isLyricMatchSourceOffered = (source: LyricProviderSource): boolean => {
-    const entry = getLyricSource(source);
-    if (entry.needsConfiguredProvider) {
-        const provider = getOnlineMusicProvider(source);
-        if (!provider || provider.getAvailability?.().configured === false) return false;
+/** The lyric source of the online platform AMLL DB keeps a lyric under, by AMLL DB's name for it. */
+export const amllDbPlatformSource = (platform: AmllDbPlatform): LyricProviderSource => AMLL_DB_PLATFORM_SOURCES[platform];
+
+/*
+ * A call of a source that a fallback stands by for is told to the fallback's policy as it ends (noteSourceOutcome), for
+ * the source's breaker: a source that keeps failing is paused and its fallback stands in for a while (crossSource.ts).
+ * Only the calls made here are watched: every lyric and metadata call of a source goes through getLyricSourceAccess.
+ */
+const watched = <T>(source: LyricProviderSource, call: () => Promise<T>): Promise<T> => {
+    const note = (outcome: LyricSourceCallOutcome) => {
+        try {
+            getLyricSourceFallbackPolicy().noteSourceOutcome?.(source, outcome);
+        } catch (error) {
+            console.warn('[lyricMatchSources] the fallback policy failed to take a source outcome', error);
+        }
+    };
+    return call().then(
+        (value) => {
+            note({ ok: true });
+            return value;
+        },
+        (error: unknown) => {
+            note({ ok: false, error });
+            throw error;
+        },
+    );
+};
+
+// `artistAliases` set on an access only when the source has it: an access without it asks nothing (matchAliases.ts).
+const withArtistAliases = (
+    ask: LyricSourceAccess['artistAliases'],
+    wrap: (ask: NonNullable<LyricSourceAccess['artistAliases']>) => NonNullable<LyricSourceAccess['artistAliases']> = found => found,
+): Pick<LyricSourceAccess, 'artistAliases'> => (ask ? { artistAliases: wrap(ask) } : {});
+
+const watchedSourceAccess = (source: LyricProviderSource, access: LyricSourceAccess): LyricSourceAccess => ({
+    ...access,
+    search: (query, limit, target) => watched(source, () => access.search(query, limit, target)),
+    fetch: (song, lent) => watched(source, () => access.fetch(song, lent)),
+    ...withArtistAliases(access.artistAliases?.bind(access), ask => (songs: SongResult[]) => watched(source, () => ask(songs))),
+});
+
+const askAmllDbPlatformChorusRanges = async (
+    source: LyricProviderSource,
+    songId: number | string,
+    priority: LyricSourceFallbackPriority,
+): Promise<ChorusRange[]> => {
+    const route = participantRoute('lyrics', source);
+    if (route === 'fallback') return await getLyricSourceFallbackAccess(source, priority)?.getChorusRanges(songId) ?? [];
+    if (route === null) return [];
+    const lyrics = getOnlineMusicProvider(source)?.lyrics;
+    if (!lyrics?.getChorusRanges) return [];
+    return getLyricSourceFallback(source)
+        ? await watched(source, async () => await lyrics.getChorusRanges?.(songId) ?? [])
+        : await lyrics.getChorusRanges(songId);
+};
+
+/**
+ * The chorus ranges of the song `songId` as the platform AMLL DB kept it under has them: from its source, or from the
+ * fallback where the lyric match is routed there (crossSource.ts); none while the platform takes no part, and none where
+ * asking failed. A failure is only logged: the AMLL DB lyric it would decorate is in hand and goes on without a chorus
+ * (the gate and the source's breaker have counted the failure already).
+ */
+export const getAmllDbPlatformChorusRanges = async (
+    platform: AmllDbPlatform,
+    songId: number | string,
+    priority: LyricSourceFallbackPriority = 'foreground',
+): Promise<ChorusRange[]> => {
+    const source = AMLL_DB_PLATFORM_SOURCES[platform];
+    try {
+        return await askAmllDbPlatformChorusRanges(source, songId, priority);
+    } catch (error) {
+        console.warn(`[lyricMatchSources] AMLL DB ${platform}/${songId}: its platform's chorus ranges were not had`, error);
+        return [];
     }
-    return !entry.needsAccount || Boolean(useOnlineProviderAccountStore.getState().accounts[source]?.user);
 };
 
 const sortByMatchScore = (songs: SongResult[], target: LyricMatchSearchTarget) => (
@@ -87,8 +137,9 @@ export async function searchAmllDbLyricCandidates(
 ): Promise<SongResult[]> {
     for (const params of buildAmllDbSearchQueries(query)) {
         const items = await searchAmllDbSongs(params, AMLL_DB_SEARCH_PAGE_SIZE);
+        // Not searched (a rate limit, a server error, the network): not "nothing there" (an empty list).
         if (items === null) {
-            return [];
+            throw new Error('AMLL DB search failed');
         }
         const candidates = toAmllDbSongResults(items);
         if (candidates.length > 0) {
@@ -107,8 +158,9 @@ async function fetchAmllDbCandidateLyrics(song: SongResult): Promise<LyricSource
     }
     const fetchedLyrics = await fetchAmllDbLyrics(platform, getAmllDbMusicIds(platform, song));
     const lyrics = hasRenderableLyrics(fetchedLyrics) ? fetchedLyrics : null;
+    // Only NetEase's ranges were ever asked for here (a QQ lyric's chorus comes with QQ's own fetch).
     const chorusRanges = platform === 'ncm' && !hasChorusMarkers(lyrics)
-        ? await getOnlineMusicProvider('netease')?.lyrics?.getChorusRanges?.(song.id) ?? []
+        ? await getAmllDbPlatformChorusRanges(platform, song.id)
         : [];
 
     return {
@@ -121,59 +173,66 @@ async function fetchAmllDbCandidateLyrics(song: SongResult): Promise<LyricSource
 }
 
 // A platform source is searched and fetched through the provider registered under its id, and
-// knows a song by its id.
-const platformAccess = (providerId: LyricProviderSource): LyricSourceAccess => ({
-    search: async (query, limit) => (await getOnlineMusicProvider(providerId)?.search?.searchSongs(query, limit, 0))?.items ?? [],
-    fetch: async song => await getOnlineMusicProvider(providerId)?.lyrics?.getLyrics(song) ?? null,
-    songKey: song => String(song.id),
-});
-
-// Where a source differs from that. A source with no entry here is reached as its platform alone.
-const OWN_ACCESS: Partial<Record<LyricProviderSource, Partial<LyricSourceAccess>>> = {
-    netease: {
-        knownById: (songId) => {
-            const numericId = typeof songId === 'number' ? songId : Number(songId);
-            return Number.isSafeInteger(numericId) && numericId > 0 ? numericId : null;
-        },
-        sharesChorusRanges: true,
-    },
-    // AMLL DB is searched through its own API, by the words typed like the platforms (#515).
-    amll: {
-        search: (query, _limit, target) => searchAmllDbLyricCandidates(query, target),
-        fetch: song => fetchAmllDbCandidateLyrics(song),
-    },
-    // QQ's lyrics are read from QQ's own lyric service, which needs no QQ account and knows a
-    // song by its mid.
-    qq: {
-        search: (query, limit) => searchQQLyrics(query, 1, Math.min(limit, QQ_SEARCH_PAGE_MAX)),
-        fetch: async (song, lent) => ({ lyrics: await fetchQQLyrics(song, lent) ?? null, isPureMusic: false }),
-        songKey: song => String(song.qqMid ?? song.id),
-        marksChorusOnFetch: true,
-    },
-    kugou: {
-        songKey: song => String(song.kgHash ?? song.id).toUpperCase(),
-    },
-    // Its track ids are 1-30 digits, past what a number holds exactly: kept as text, never made a number.
-    qishui: {
-        knownById: songId => (typeof songId === 'string' ? /^\d{1,30}$/.test(songId) ? songId : null
-            : Number.isSafeInteger(songId) && songId >= 0 ? String(songId) : null),
-    },
+// knows a song by its id. Its artists' other names are asked only of a provider that lists them: one without the
+// member has no `artistAliases`, and the match asks nothing more of it than before.
+const platformAccess = (providerId: LyricProviderSource): LyricSourceAccess => {
+    const lyrics = getOnlineMusicProvider(providerId)?.lyrics;
+    return {
+        search: async (query, limit) => (await getOnlineMusicProvider(providerId)?.search?.searchSongs(query, limit, 0))?.items ?? [],
+        fetch: async song => await getOnlineMusicProvider(providerId)?.lyrics?.getLyrics(song) ?? null,
+        songKey: song => String(song.id),
+        ...withArtistAliases(lyrics?.getArtistAliases?.bind(lyrics)),
+    };
 };
 
-const accessBySource = new Map<LyricProviderSource, LyricSourceAccess>(
-    LYRIC_SOURCE_IDS.map(source => [source, { ...platformAccess(source), ...OWN_ACCESS[source] }]),
-);
+// AMLL DB is searched through its own API, by the words typed like the platforms (#515).
+const AMLL_DB_ACCESS: Partial<LyricSourceAccess> = {
+    search: (query, _limit, target) => searchAmllDbLyricCandidates(query, target),
+    fetch: song => fetchAmllDbCandidateLyrics(song),
+};
 
-export const getLyricSourceAccess = (source: LyricProviderSource): LyricSourceAccess => (
-    accessBySource.get(source) as LyricSourceAccess
-);
+/**
+ * How `source` is searched and fetched for `feature` (the lyric match, or the metadata match): as its platform, with
+ * what its own folder registered over that (registerLyricSourceAccess), or as its fallback where crossSource.ts routes
+ * the feature there, through the fallback's gate for a call of `priority`; AMLL DB as the host reaches it. A source a
+ * fallback stands by for has its calls watched for its breaker (above).
+ */
+export const getLyricSourceAccess = (
+    source: LyricProviderSource,
+    feature: 'lyrics' | 'metadata' = 'lyrics',
+    priority: LyricSourceFallbackPriority = 'foreground',
+): LyricSourceAccess => {
+    if (source === 'amll') return { ...platformAccess(source), ...AMLL_DB_ACCESS };
+    const route = participantRoute(feature, source);
+    const fallback = route === 'fallback' ? getLyricSourceFallbackAccess(source, priority) : undefined;
+    if (fallback) return fallback;
+    const access = { ...platformAccess(source), ...getLyricSourceOwnAccess(source) };
+    return route === 'source' && getLyricSourceFallback(source) ? watchedSourceAccess(source, access) : access;
+};
 
-export async function searchLyricsByMatchSource(
+/** A search of the lyric match window: the songs, ranked, and the aliases they were ranked with (none: no aliases). */
+export interface LyricMatchSearchResults {
+    songs: SongResult[];
+    aliases?: MatchAliases;
+}
+
+// The lyric match window's search: ranked by the match score, with the other names the source lists for the artists of
+// the candidates whose title and length match while the artist does not (matchAliases.ts), as the automatic match does.
+// The window scores each row with the same aliases, so a row ranked on an alias does not show the score it had without.
+export async function searchLyricMatchResults(
     source: LyricProviderSource,
     query: string,
     target: LyricMatchSearchTarget,
-): Promise<SongResult[]> {
-    return sortByMatchScore(await getLyricSourceAccess(source).search(query, MATCH_WINDOW_SEARCH_LIMIT, target), target);
+): Promise<LyricMatchSearchResults> {
+    const access = getLyricSourceAccess(source);
+    const songs = await access.search(query, MATCH_WINDOW_SEARCH_LIMIT, target);
+    const near = access.artistAliases && target.artist.trim()
+        ? songs.filter(song => isNearAliasCandidate(calculateMatchScoreDetails(target, song)))
+        : [];
+    const aliases = near.length > 0 ? await getMatchArtistAliases(source, access, near) : undefined;
+    if (!aliases) return { songs: sortByMatchScore(songs, target) };
+    const scores = new Map(songs.map(song => [song, calculateMatchScoreDetails(target, song, 'metadata', aliases).score]));
+    return { songs: [...songs].sort((a, b) => (scores.get(b) ?? 0) - (scores.get(a) ?? 0)), aliases };
 }
 
 export async function fetchLyricsForMatchSource(

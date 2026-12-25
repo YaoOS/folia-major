@@ -76,7 +76,7 @@ const consoleAccountLogger: LibraryAccountLogger = (level, event, detail) => {
 
 /**
  * controller 内部的登录状态（快照里的 login 由它和会话快照派生）。
- * - resolving-methods / choosing-method / ready：还没开始，sessionId 为 null；
+ * - resolving-methods / choosing-method / ready / form：还没开始，sessionId 为 null；
  * - session：已经 start 过登录会话，sessionId 是会话回执里的 id（用来认领会话快照与确认事件）。
  */
 type LoginState = {
@@ -89,7 +89,7 @@ type LoginState = {
     texts: LoginTexts | null;
     checksAfterLogin: boolean;
     /** checking：确认了、账号读到了，正在做登录之后的检查（会话已经走完，sessionId 留着）。 */
-    stage: 'resolving-methods' | 'choosing-method' | 'ready' | 'session' | 'checking';
+    stage: 'resolving-methods' | 'choosing-method' | 'ready' | 'form' | 'session' | 'checking';
     sessionId: number | null;
 };
 
@@ -99,6 +99,11 @@ type SetupState = LibraryProviderSetupSnapshot & {
 };
 
 const NO_METHODS: readonly LoginMethod[] = Object.freeze([]);
+
+/** 这一种方式自带表单（LoginMethod.form）：选中它只给表单，不开始会话。 */
+const signsInWithForm = (methods: readonly LoginMethod[], methodId: string | null): boolean => (
+    methodId !== null && methods.some(method => method.id === methodId && method.form !== undefined)
+);
 
 // provider 不在了（例如 mod 源刚被关掉）时问它的同步问题会抛错：当它没有那一样。
 const askSafely = <T,>(ask: () => T, fallback: T): T => {
@@ -310,28 +315,18 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
         watchedService = { providerId, unsubscribe: askSafely(() => service.subscribe(commit), () => { }) };
     };
 
-    // 存的当前平台不可用（例如 mod 源被关掉）时写回默认平台：不经确认、不清空、不动那个平台的账户缓存。
-    // 写回会再触发一次账户通知，那时已一致，不会循环。
-    const reconcileStoredProvider = (): void => {
-        if (disposed) return;
-        const stored = accounts.getStoredActiveProviderId();
-        const resolved = resolveActiveProviderId(providers, stored);
-        if (stored !== resolved) accounts.setActiveProviderId(resolved);
-    };
-
+    // 存的当前平台不在列表里（音源还没注册、被停用、mod 源被关掉）时，快照里的当前平台只在内存里回落
+    // （resolveActiveProviderId），存的值不写回：那个平台回来后自动又是当前平台（Folium 2.0 方案 §7 第一行）。
     const handleAccountsChanged = (): void => {
         if (disposed) return;
         providers = reconcileProviders(providers, accounts.listProviders());
         commit();
-        reconcileStoredProvider();
     };
 
     const unsubscribes = [
         accounts.subscribe(handleAccountsChanged),
         session.subscribe(commit),
     ];
-    // 首次回落写回推迟到微任务：宿主可能在渲染期间创建 controller，渲染中写 store 会牵动别的组件。
-    void Promise.resolve().then(reconcileStoredProvider);
 
     // ─── 切换 ───────────────────────────────────────────────────────────
 
@@ -360,7 +355,12 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
     ): Promise<LibrarySwitchResult> => {
         if (disposed) return { status: 'declined', providerId: to, reason: 'disposed' };
         const from = activeProviderId();
-        if (to === from) return { status: 'switched', providerId: to, changed: false };
+        if (to === from) {
+            // 存的平台不在、此刻生效的是回落的那个时，明确选它要记下来：存的那个回来后不再自动切回去。
+            const chosen = accounts.getChosenProviderId?.() ?? accounts.getStoredActiveProviderId();
+            if (chosen !== to) accounts.setActiveProviderId(to);
+            return { status: 'switched', providerId: to, changed: false };
+        }
         const selection = resolveProviderSelection(findProvider(to));
         if (selection.kind === 'unavailable') return { status: 'unavailable', providerId: to, reason: selection.reason };
         log('info', 'switch', { from, to, reason });
@@ -424,11 +424,22 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
         if (methods.length > 0 && resolved.inBrowser) {
             // 在浏览器里确认的几种方式：先替用的人选上平台标的那一种（没标就是第一种），停在「打开浏览器」；按下去之前还能换。
             const first = (methods.find(method => method.preferred) ?? methods[0]).id;
-            batch(() => { login = { ...resolved, stage: 'ready', selectedMethodId: first }; });
-            return { status: 'started', providerId, sessionId: attempt, step: 'ready' };
+            const step = signsInWithForm(methods, first) ? 'form' : 'ready';
+            batch(() => { login = { ...resolved, stage: step, selectedMethodId: first }; });
+            return { status: 'started', providerId, sessionId: attempt, step };
+        }
+        const preferred = methods.find(method => method.preferred);
+        if (preferred) {
+            // 扫码的几种方式里平台标了先选哪一种：当场用它开始（自带表单的就给表单），选择器还在，随时能换。
+            if (preferred.form !== undefined) {
+                batch(() => { login = { ...resolved, stage: 'form', selectedMethodId: preferred.id }; });
+                return { status: 'started', providerId, sessionId: attempt, step: 'form' };
+            }
+            beginSession(attempt, resolved, preferred.id);
+            return { status: 'started', providerId, sessionId: attempt, step: 'started' };
         }
         if (methods.length > 0) {
-            // 多种方式：停在第一步，选定之前不向平台要码。
+            // 多种方式、都没标先选哪一种：停在第一步，选定之前不向平台要码。
             batch(() => { login = { ...resolved, stage: 'choosing-method' }; });
             return { status: 'started', providerId, sessionId: attempt, step: 'choosing-method' };
         }
@@ -446,6 +457,17 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
         if (!login.methods.some(method => method.id === methodId)) return { status: 'rejected', reason: 'unknown-method' };
         // 平台已经确认（正在读账号）或账号已经读到、正在做登录之后的检查：这一次登录已经成了，不再换。
         if (login.stage === 'checking' || deriveLogin(null)?.phase === 'confirmed') return { status: 'rejected', reason: 'not-retryable' };
+        if (signsInWithForm(login.methods, methodId)) {
+            // 自带表单的方式：停下已经开始的那一次，窗口给表单，什么都不开始；提交走 submitFormLogin。
+            const current = login;
+            if (methodId === current.selectedMethodId && current.stage === 'form') return { status: 'requested', sessionId: current.id };
+            const id = ++loginSeq;
+            batch(() => {
+                if (current.stage === 'session') session.stop();
+                login = { ...current, id, stage: 'form', selectedMethodId: methodId, sessionId: null };
+            });
+            return { status: 'requested', sessionId: id };
+        }
         if (login.inBrowser) {
             // 浏览器登录的方式只在开始之前选：换了就停下已经开始的那一次，回到「打开浏览器」，由用的人按下去再开始。
             if (methodId === login.selectedMethodId && login.stage === 'ready') return { status: 'requested', sessionId: login.id };
@@ -511,9 +533,12 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
         if (disposed || !login || attempt !== loginSeq) return { status: 'no-session' };
         if (!running) return { status: 'still-down' };
         const current = deriveLogin(null)!;
-        // 这会儿登录自己走下去了（已经在要码、等着扫，或者确认了正在读账号），或者还在等用的人选方式、打开浏览器：
-        // 不再开始一次。
-        if (isLoginUnderWay(current.phase) || isAwaitingLoginMethod(current) || current.phase === 'ready' || current.phase === 'choosing-method') {
+        // 这会儿登录自己走下去了（已经在要码、等着扫，或者确认了正在读账号），或者还在等用的人选方式、打开浏览器、
+        // 填表单：不再开始一次。
+        if (
+            isLoginUnderWay(current.phase) || isAwaitingLoginMethod(current)
+            || current.phase === 'ready' || current.phase === 'choosing-method' || current.phase === 'form'
+        ) {
             return { status: 'resumed', sessionId: login.id };
         }
         // 起来了就把登录重新开始，沿用当前的登录方式，省掉一次手动刷新。
@@ -778,10 +803,16 @@ export const createProviderAccountController = (deps: LibraryAccountControllerDe
      * 表单式登录完整链路（FormLogin 提交时走这里，不再绕过 controller 直调 omni）：
      * 先提交表单（provider 的 submitLoginForm，失败抛错由表单显示），成功后读账号、走和扫码确认一样的收尾链路。
      * 读账号失败返回 refresh-failed：token 已存，登录窗口据结局显示提示（FormLogin 不静默关窗）。
+     * 给了 `methodId`：提交的是那一种登录方式自带的表单。
      */
-    const submitFormLogin = async (providerId: OnlineProviderId, values: Record<string, string>): Promise<LibraryLoginCompletion> => {
+    const submitFormLogin = async (
+        providerId: OnlineProviderId,
+        values: Record<string, string>,
+        methodId?: string,
+    ): Promise<LibraryLoginCompletion> => {
         if (disposed) return { sessionId: 0, providerId, outcome: 'activation-declined' };
-        await providerAccounts.submitLoginForm(providerId, values);
+        if (methodId === undefined) await providerAccounts.submitLoginForm(providerId, values);
+        else await providerAccounts.submitLoginForm(providerId, values, methodId);
         return completeFormLogin(providerId);
     };
 

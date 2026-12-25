@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import type { LineRenderHints } from './utils/lyrics/renderHints';
 import type { LyricProviderSource } from './utils/lyrics/lyricSources';
 import type { MediaId, OnlineProviderId, PlaybackSourceRef, ProviderCatalogRef } from './types/onlineMusic';
+import type { LocalSongLyricSearchMisses, LocalSongMetadataMatchState } from './types/localLibrary';
 
 export interface LyricRuby {
   text: string;
@@ -71,6 +72,8 @@ export interface LyricAgent {
   type?: string;
 }
 
+export type LyricChorusOrigin = 'source' | 'text';
+
 export interface Line {
   words: Word[];
   startTime: number;
@@ -88,6 +91,10 @@ export interface Line {
   renderHints?: LineRenderHints;
   isChorus?: boolean;
   chorusEffect?: 'bars' | 'circles' | 'beams';
+  // Where isChorus came from: 'source' when the lyric data said so (a platform's chorus ranges, a
+  // TTML songPart), 'text' when the host guessed it from repeated lines. Absent on lyrics marked
+  // before this was recorded, which count as not known.
+  chorusOrigin?: LyricChorusOrigin;
   // User-saved fine word boundaries for fullText, baked in upstream by the lyric setter.
   // join('') must equal fullText. When present it wins over every automatic segmentation.
   wordSegments?: string[];
@@ -99,6 +106,9 @@ export interface Line {
 
 export interface LyricData {
   lines: Line[];
+  // The chorus ranges a lyric source gave (seconds, lyric clock), kept when they marked lines here:
+  // a range can start inside a line, and the progress bar's chorus tick wants the range's own start.
+  sourceChorusRanges?: Array<{ startTime: number; endTime: number }>;
   title?: string;
   artist?: string;
   isWordByWord?: boolean;
@@ -163,7 +173,14 @@ export interface LyricRenderOverride {
   antialias: 'global' | 'on' | 'off';
 }
 
-export type HomeViewTab = 'playlist' | 'local' | 'albums' | 'navidrome' | 'radio' | 'explore';
+/**
+ * 首页的一页。首页是两级页签：一级是组（Folia、当前在线音源、本地、Navidrome），二级是组里的页。这里的值是「页」，
+ * 组由页推出（library/core/home/homeSources 的 homeGroupOfTab）：在线组有四页（playlist / radio / albums / explore），
+ * 其余各组只有一页（本地与 Navidrome 的二级页签是各自的 section，不在这里）。旧版本存下的值都还是其中一页。
+ */
+export type HomeViewTab = 'folia' | 'playlist' | 'local' | 'albums' | 'navidrome' | 'radio' | 'explore';
+/** 在线组里的页。 */
+export type HomeOnlineViewTab = 'playlist' | 'radio' | 'albums' | 'explore';
 
 export type PlaybackContext = 'main' | 'stage';
 export type StageSource = 'stage-api' | 'now-playing' | 'playercap';
@@ -478,6 +495,8 @@ export interface ClassicTuning {
   wordSpacing?: number;
   /** Space the words by how far they are drawn when scaled, turned and offset, so none overlaps another. */
   avoidOverlap?: boolean;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_CLASSIC_TUNING: ClassicTuning = {
@@ -486,6 +505,7 @@ export const DEFAULT_CLASSIC_TUNING: ClassicTuning = {
   useLegacyLayout: false,
   wordSpacing: 0.7,
   avoidOverlap: false,
+  handwriting: false,
 };
 
 export interface CadenzaTuning {
@@ -496,6 +516,8 @@ export interface CadenzaTuning {
   motionAmount: number;
   glowIntensity: number;
   beamIntensity: number;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_CADENZA_TUNING: CadenzaTuning = {
@@ -505,6 +527,7 @@ export const DEFAULT_CADENZA_TUNING: CadenzaTuning = {
   motionAmount: 1,
   glowIntensity: 1,
   beamIntensity: 0,
+  handwriting: false,
 };
 
 export interface PartitaTuning {
@@ -514,6 +537,8 @@ export interface PartitaTuning {
   staggerMax: number;
   /** Space the words and rows by how far they are drawn when scaled, so none overlaps another. */
   avoidOverlap?: boolean;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_PARTITA_TUNING: PartitaTuning = {
@@ -522,6 +547,7 @@ export const DEFAULT_PARTITA_TUNING: PartitaTuning = {
   staggerMin: 20,
   staggerMax: 100,
   avoidOverlap: false,
+  handwriting: false,
 };
 
 export interface FumeTuning {
@@ -535,6 +561,8 @@ export interface FumeTuning {
   cameraSpeed: number;
   glowIntensity: number;
   heroScale: number;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting: boolean;
 }
 
 export const DEFAULT_FUME_TUNING: FumeTuning = {
@@ -547,6 +575,7 @@ export const DEFAULT_FUME_TUNING: FumeTuning = {
   cameraSpeed: 1,
   glowIntensity: 1,
   heroScale: 1,
+  handwriting: false,
 };
 
 export interface CladdaghTuning {
@@ -1107,7 +1136,7 @@ export type MonetBackgroundLayout = 'full-overlay' | 'half-pane-gradient';
 export type MonetBackgroundWashColorMode = 'theme' | 'custom';
 export type NomandBackgroundSource = 'cover-derived' | 'uploaded-global';
 export type NomandBackgroundDitheringType = '2x2' | '4x4' | '8x8';
-export type NomandBackgroundEffect = 'dithering' | 'fluted-glass' | 'paper-texture' | 'halftone-dots' | 'lens-distortion';
+export type NomandBackgroundEffect = 'dithering' | 'fluted-glass' | 'paper-texture' | 'halftone-dots' | 'lens-distortion' | 'ascii';
 export type LatentBackgroundDisplayMode = 'dithering' | 'mesh' | 'both';
 export type LatentBackgroundColorSource = 'cover-theme' | 'cover-only';
 export type MonetAudioStyle = 'bar' | 'line';
@@ -1166,6 +1195,12 @@ export interface NomandBackgroundTuning {
   lensDistortionSpread: number;
   lensDistortionBulge: number;
   lensDistortionDispersion: number;
+  /** ASCII effect: CSS pixels per glyph pixel (a glyph is 5×7), in half steps; drawn rounded to whole device pixels. */
+  asciiScale: number;
+  /** ASCII effect: how far the strokes sway; 0 holds them still. */
+  asciiMotion: number;
+  asciiOriginalColors: boolean;
+  asciiInverted: boolean;
   overlayEnabled: boolean;
   overlayOpacity: number;
 }
@@ -1254,6 +1289,10 @@ export const DEFAULT_NOMAND_BACKGROUND_TUNING: NomandBackgroundTuning = {
   lensDistortionSpread: 0.45,
   lensDistortionBulge: 0.3,
   lensDistortionDispersion: 0.65,
+  asciiScale: 2.5,
+  asciiMotion: 0.1,
+  asciiOriginalColors: true,
+  asciiInverted: false,
   overlayEnabled: true,
   overlayOpacity: 0.35,
 };
@@ -1354,21 +1393,58 @@ export enum PlayerState {
   PAUSED = 'PAUSED',
 }
 
+/**
+ * Which stream of toasts a message belongs to: a channel holds at most one card, and a new message on it
+ * replaces that card where it stands instead of stacking another. Every channel is named here and only here.
+ */
+export type StatusChannel =
+  /** Starting a song: its loader, its result, its failure, the skip countdown, a click-to-play. */
+  | 'playback-load'
+  /** A best-lyrics match the listener asked for, and its result. */
+  | 'best-lyric-match'
+  /** The loop mode and the queue shuffle. */
+  | 'play-mode'
+  /** The hint that offers the loop and shuffle tutorial. */
+  | 'play-mode-hint'
+  /** Personal FM's mode. */
+  | 'fm-mode'
+  | 'volume'
+  | 'replay-gain'
+  /** Hiding and showing the player's controls. */
+  | 'player-chrome'
+  /** The lyric style switched. */
+  | 'visualizer-mode'
+  /** The song's cover theme being made and its result. */
+  | 'song-theme'
+  /** Songs added to, inserted into, removed from or cleared out of the queue. */
+  | 'queue-edit'
+  | 'sleep-timer'
+  /** Liking the song (or taking the like back), and its failure. */
+  | 'like'
+  /** One setting's switch, by its storage key: flipping it back and forth keeps one card. */
+  | `setting:${string}`;
+
 export interface StatusMessage {
+  /** The stream this message belongs to (see StatusChannel). */
+  channel?: StatusChannel;
   /** Shows a decorative loader beside the visible status text. */
   activity?: 'loading' | 'success' | 'error';
   /** Keeps one loader mounted while its strokes morph into the result. */
   activityId?: number;
   type: 'error' | 'success' | 'info';
+  /** The main title. Stays fixed while the toast lives. */
   text: string;
+  /** The subtitle under the main title: a short, permanent second line. */
+  subtitle?: string;
   /** A second line under the text: what to do about it. */
   note?: string;
   /** Words quoted from outside the app (a platform's own answer), with their code. */
   quote?: { text: string; code?: string };
   /** A count down to the action happening on its own (the skip to the next song): its line ("5 秒后跳到下一首"),
    *  the whole seconds left and the whole time, so the action button fills over it without stepping. Kept out
-   *  of `text` so the toast stays the same one while it counts. */
-  countdown?: { text: string; seconds: number; totalMs: number };
+   *  of `text` so the toast stays the same one while it counts. `isRunning`: whether its timer still runs;
+   *  only a running count keeps its place against a result said in its channel (sayStatusResult). */
+  countdown?: { text: string; seconds: number; totalMs: number; isRunning?: () => boolean };
   /** The online platform the message is about: its mark stands before the text, in place of the type's icon. */
   providerId?: OnlineProviderId;
   nonce?: number;
@@ -1448,6 +1524,11 @@ export interface SongResult {
   fee?: number;
   // Its audio is a music video's, which may hold an intro, a scene or another mix: rows tag it MV.
   isVideo?: boolean;
+  /**
+   * The kind of item it is, one its provider declares (`OnlineMusicProvider.itemKinds`, Folium 2 plan §4.4);
+   * a song when left out. What the host does with it is itemTraits.ts's.
+   */
+  itemKind?: string;
   noCopyrightRcmd?: NoCopyrightRecommendation | null;
   resourceState?: boolean;
   privilege?: SongPrivilege;
@@ -1506,6 +1587,7 @@ export interface LocalSong {
   titleOrigin: import('./types/localLibrary').LocalSongTitleOrigin;
   importedMetadata: import('./types/localLibrary').LocalSongImportedMetadata;
   onlineMetadata?: import('./types/localLibrary').LocalSongOnlineMetadata;
+  metadataMatchState?: LocalSongMetadataMatchState;
   trackNumber?: number;
   discNumber?: number;
   embeddedMetadataVersion?: number;
@@ -1528,6 +1610,7 @@ export interface LocalSong {
   markedPureMusic?: boolean; // User marked the song as instrumental: automatic lyric matching never runs for it
   folderName?: string; // Name of the folder if imported via folder import
   noAutoMatch?: boolean; // If true, do not attempt to auto-match metadata
+  lyricSearchMisses?: LocalSongLyricSearchMisses; // Automatic lyric searches in a row that found nothing
   matchedLyricsSource?: LyricProviderSource;
   matchedLyricsProviderPlatform?: AmllDbPlatform;
 
@@ -1572,18 +1655,11 @@ export interface LocalLibrarySnapshotNode {
 export interface LocalLibrarySnapshot {
   rootFolderName: string;
   ignoredFolderPaths?: string[];
+  /** Every .foliaignore the scan read, as root-prefixed paths like the tree's (`Root/sub/.foliaignore`). Absent in snapshots saved before it was recorded: read as none until the next scan. */
+  ignoreFilePaths?: string[];
   lyricFormatOrder?: import('./utils/lyrics/localLyricFormatOrder').LocalLyricFileFormat[]; // Sidecar lyric format order this scan used; undefined = default order
   scannedAt: number;
   tree: LocalLibrarySnapshotNode;
-}
-
-export interface LocalPlaylist {
-  id: string;
-  name: string;
-  songIds: string[];
-  createdAt: number;
-  updatedAt: number;
-  isFavorite?: boolean;
 }
 
 export type LocalLibraryGroupType = 'folder' | 'album' | 'artist' | 'playlist';
@@ -1623,8 +1699,14 @@ export interface UnifiedSong extends SongResult {
   // How many times the account played it, as its platform's listening ranking counts, where the song
   // was read from that ranking. Like collectionRowId it belongs to the row, not to the song.
   listenCount?: number;
+  // In a Folia playlist saved from a platform playlist: the key of the song this row stood for before
+  // it was swapped for another source's copy (the entry's originalKey). Belongs to the row as well.
+  foliaOriginalKey?: string;
   isLocal?: boolean;
   localRef?: import('./types/localLibrary').LocalSongReference;
+  // A local song without a cover of its own: `album.coverUrl` is its album's cover, lent for display
+  // (services/playbackAdapters.ts applyLocalAlbumCoverFallback), not the song's. Swapped when the album's changes.
+  albumCoverFallback?: boolean;
   isNavidrome?: boolean;
   navidromeData?: any;
 }

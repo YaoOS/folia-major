@@ -78,6 +78,14 @@ const QUILL_METHODS: LoginMethod[] = [
     { id: 'wechat', labelKey: 'home.qqLoginMethodWechat', iconKey: 'wechat' },
 ];
 
+/** A way that signs in with a pasted token (LoginMethod.form). */
+const PASTE_METHOD: LoginMethod = {
+    id: 'paste',
+    labelKey: 'quill.paste',
+    iconKey: '',
+    form: { fields: [{ key: 'token', type: 'password', required: true }] },
+};
+
 /**
  * 假 provider：netease（未登录）、alpha（已登录、初始当前）、beta（已登录）、gamma（未登录单方式）、
  * quill（未登录 qq / wechat 两方式）、webby（未登录，在浏览器里确认）、modo（mod 源，无账户）、off（未配置）。
@@ -109,6 +117,7 @@ const createAccounts = (stored: OnlineProviderId = 'alpha', extra: ProviderAccou
         listProviders: () => providers.map(provider => ({ ...provider, availability: { ...provider.availability } })),
         getProviderLabel: providerId => providers.find(p => p.providerId === providerId)?.shortName ?? providerId,
         getStoredActiveProviderId: () => storedId,
+        getChosenProviderId: () => storedId,
         setActiveProviderId: providerId => {
             storedId = providerId;
             ops.push(['set-active', providerId]);
@@ -130,6 +139,10 @@ const createAccounts = (stored: OnlineProviderId = 'alpha', extra: ProviderAccou
         },
         remove: (providerId: OnlineProviderId) => {
             providers = providers.filter(p => p.providerId !== providerId);
+            notify();
+        },
+        add: (provider: ProviderAccountSummary) => {
+            providers = [...providers, provider];
             notify();
         },
         stored: () => storedId,
@@ -416,6 +429,66 @@ describe('providerAccountController · the sign-in', () => {
         expect(opsOf('start')).toEqual([['start', 'quill', 'wechat', 'key-1'], ['start', 'quill', 'wechat', 'key-2']]);
     });
 
+    it('shows the form of a way that signs in with one: the code stops, nothing starts, and going back starts again', async () => {
+        auth.resolveLoginMethods.mockResolvedValueOnce([QUILL_METHODS[0], PASTE_METHOD]);
+        const controller = createController();
+        await controller.startLogin('quill');
+        await controller.selectLoginMethod('qq');
+        await manual.flush();
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'waiting', selectedMethodId: 'qq' });
+
+        await expect(controller.selectLoginMethod('paste')).resolves.toMatchObject({ status: 'requested' });
+        await manual.advance(POLL * 3);
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'form', selectedMethodId: 'paste', codeImage: '', failure: null });
+        expect(opsOf('start', 'cancel')).toEqual([['start', 'quill', 'qq', 'key-1'], ['cancel', 'quill', 'key-1']]);
+        await expect(controller.retryLogin()).resolves.toEqual({ status: 'rejected', reason: 'not-retryable' });
+
+        await controller.selectLoginMethod('qq');
+        await manual.flush();
+        expect(opsOf('start')).toEqual([['start', 'quill', 'qq', 'key-1'], ['start', 'quill', 'qq', 'key-2']]);
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'waiting', selectedMethodId: 'qq' });
+    });
+
+    it('hands the form of a way on with the way\'s id, reads the account and ends the sign-in', async () => {
+        auth.resolveLoginMethods.mockResolvedValueOnce([QUILL_METHODS[0], PASTE_METHOD]);
+        const controller = createController();
+        await controller.startLogin('quill');
+        await controller.selectLoginMethod('paste');
+        const completion = await controller.submitFormLogin('quill', { token: 'secret' }, 'paste');
+        expect(submitLoginForm).toHaveBeenCalledWith('quill', { token: 'secret' }, 'paste');
+        expect(opsOf('submit-form', 'refresh')).toEqual([['submit-form', 'quill', { token: 'secret' }], ['refresh', 'quill', 'sign-in']]);
+        expect(completion).toEqual({ sessionId: 0, providerId: 'quill', outcome: 'completed' });
+        expect(controller.getSnapshot().login).toBeNull();
+        expect(auth.startLogin).not.toHaveBeenCalled();
+    });
+
+    it('starts a code sign-in at once with the way the platform prefers, and keeps the others to choose from', async () => {
+        auth.resolveLoginMethods.mockResolvedValueOnce([PASTE_METHOD, { ...QUILL_METHODS[0], preferred: true }]);
+        const controller = createController();
+        await expect(controller.startLogin('quill')).resolves.toMatchObject({ status: 'started', step: 'started' });
+        await manual.flush();
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'waiting', selectedMethodId: 'qq', codeImage: 'quill-key-1.png' });
+        expect(opsOf('start')).toEqual([['start', 'quill', 'qq', 'key-1']]);
+        await controller.selectLoginMethod('paste');
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'form', selectedMethodId: 'paste' });
+
+        // A preferred way with a form: the form, and nothing asked of the platform.
+        auth.resolveLoginMethods.mockResolvedValueOnce([QUILL_METHODS[0], { ...PASTE_METHOD, preferred: true }]);
+        await expect(controller.startLogin('quill')).resolves.toMatchObject({ status: 'started', step: 'form' });
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'form', selectedMethodId: 'paste' });
+        expect(opsOf('start')).toHaveLength(1);
+    });
+
+    it('settles on a preferred way with a form in a browser sign-in, and opens no browser for it', async () => {
+        auth.resolveLoginMethods.mockResolvedValueOnce([{ id: 'site', labelKey: 'webby.site', iconKey: '' }, { ...PASTE_METHOD, preferred: true }]);
+        const controller = createController();
+        await expect(controller.startLogin('webby')).resolves.toMatchObject({ status: 'started', step: 'form' });
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'form', selectedMethodId: 'paste', inBrowser: true });
+        await controller.selectLoginMethod('site');
+        expect(controller.getSnapshot().login).toMatchObject({ phase: 'ready', selectedMethodId: 'site' });
+        expect(auth.startLogin).not.toHaveBeenCalled();
+    });
+
     it('turns a retry down until the time the platform asked to wait for, and takes it after', async () => {
         auth.checkLogin.mockResolvedValueOnce({ state: 'error', failure: { case: 'retry-later', retryAfterMs: 30_000 } } satisfies LoginState);
         const controller = createController();
@@ -695,21 +768,61 @@ describe('providerAccountController · syncing an account', () => {
 // ─── 当前平台与快照 ─────────────────────────────────────────────────────
 
 describe('providerAccountController · active provider and snapshot', () => {
-    it('falls back to the default provider when the stored one is unavailable and writes it back without asking', async () => {
+    // Folium 2.0 方案 §7 第一行：存的平台不在时只在内存里回落到列表的第一个，不写回；它回来后自动又是当前平台。
+    it('falls back in memory to the first listed provider when the stored one is missing, writing nothing', async () => {
         accounts = createAccounts('vanished');
         const controller = createController();
         expect(controller.getSnapshot().activeProviderId).toBe('netease');
         await manual.flush();
-        expect(accounts.stored()).toBe('netease');
+        await Promise.resolve();
+        expect(accounts.stored()).toBe('vanished');
+        expect(ops.filter(([op]) => op === 'set-active')).toEqual([]);
         expect(cleanup).not.toHaveBeenCalled();
+
+        accounts.add(summary('vanished', { status: 'authenticated' }));
+        expect(controller.getSnapshot().activeProviderId).toBe('vanished');
     });
 
-    it('falls back when the active provider disappears at runtime, keeping the other accounts', async () => {
+    it('falls back when the active provider disappears at runtime and takes it back when it returns, keeping the other accounts', async () => {
         const controller = createController();
         accounts.remove('alpha');
         expect(controller.getSnapshot().activeProviderId).toBe('netease');
-        expect(accounts.stored()).toBe('netease');
+        expect(accounts.stored()).toBe('alpha');
         expect(controller.getSnapshot().providers.find(p => p.providerId === 'beta')?.status).toBe('authenticated');
+
+        accounts.add(summary('alpha', { status: 'authenticated' }));
+        expect(controller.getSnapshot().activeProviderId).toBe('alpha');
+        expect(ops.filter(([op]) => op === 'set-active')).toEqual([]);
+    });
+
+    // 审查第 4 条：回落期间明确选回此刻生效的平台，要把这个选择存下来。
+    it('stores an explicit choice of the provider in effect while the stored one is missing, so that it stands when the stored one returns', async () => {
+        accounts = createAccounts('vanished');
+        const controller = createController();
+        expect(controller.getSnapshot().activeProviderId).toBe('netease');
+
+        await expect(controller.requestSwitch('netease')).resolves.toMatchObject({ status: 'switched', providerId: 'netease', changed: false });
+        expect(accounts.stored()).toBe('netease');
+        expect(cleanup).not.toHaveBeenCalled();
+
+        accounts.add(summary('vanished', { status: 'authenticated' }));
+        expect(controller.getSnapshot().activeProviderId).toBe('netease');
+    });
+
+    it('stores nothing when the provider asked for is already the chosen one in effect', async () => {
+        const controller = createController();
+        await controller.requestSwitch('alpha');
+        expect(ops.filter(([op]) => op === 'set-active')).toEqual([]);
+    });
+
+    it('keeps the stored provider with no provider listed at all (zero sources), without throwing', async () => {
+        accounts = createAccounts('alpha');
+        const controller = createController();
+        for (const provider of initialProviders()) accounts.remove(provider.providerId);
+        expect(controller.getSnapshot().providers).toEqual([]);
+        expect(controller.getSnapshot().activeProviderId).toBe('alpha');
+        await expect(controller.startLogin('alpha')).resolves.toMatchObject({ status: 'unavailable' });
+        expect(accounts.stored()).toBe('alpha');
     });
 
     it('keeps the snapshot and its parts identical while nothing changed', async () => {

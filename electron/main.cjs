@@ -11,10 +11,15 @@ const Store = require('electron-store').default || require('electron-store');
 const crypto = require('crypto');
 const { createStageApi } = require('./stageApi.cjs');
 const { resolveStageConnectionFilePath } = require('./stageConnectionFile.cjs');
-const { isCursorInsideUnlockHotspot, createUnlockHoverRequests, resolveUnlockHotspot } = require('./mainWindowClickThrough.cjs');
+const { MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT, isCursorInsideUnlockHotspot, createUnlockHoverRequests, resolveUnlockHotspot } = require('./mainWindowClickThrough.cjs');
 const { shouldHideToTrayOnClose, shouldRebuildBeforeMacWallpaper, shouldRebuildAfterMacWallpaper } = require('./nativeTrafficLights.cjs');
 const { createModSystem } = require('./modSystem/modSystem.cjs');
-const { MOD_PROTOCOL_PRIVILEGED_SCHEME } = require('./modSystem/modProtocol.cjs');
+const { createDesktopLyricFallbackRelay } = require('./lyricFallbackRelay.cjs');
+const { resolveNativeFile } = require('./modSystem/nativeFiles.cjs');
+const { COMMUNITY_MODS_SETTING_KEY, migrateCommunityModsSetting } = require('./modSystem/communityMods.cjs');
+const { MOD_SYSTEM_STORE_NAME, isFreshProfile: judgeFreshProfile } = require('./modSystem/freshProfile.cjs');
+const { MOD_PROTOCOL_PRIVILEGED_SCHEME, legacyMediaPrivilegedSchemes } = require('./modSystem/modProtocol.cjs');
+const { BUILTIN_LEGACY_MEDIA_SCHEMES } = require('./modSystem/builtinSources.cjs');
 const { createWindowPlaybackHandoffStore } = require('./windowPlaybackHandoff.cjs');
 const { applyTileMemoryBudget } = require('./tileMemoryBudget.cjs');
 const { BACKGROUND_THROTTLING_SETTING_KEY, createBackgroundThrottling } = require('./backgroundThrottling.cjs');
@@ -47,7 +52,7 @@ const {
   getRemoteControlCardPosition,
 } = require('./remoteControlWindowGeometry.cjs');
 const wallpaperWatchdogModule = require('./wallpaper/wallpaperWatchdog.cjs');
-const { requestWallpaperEntryConfirmation } = require('./wallpaper/wallpaperEntryRequest.cjs');
+const { requestWallpaperEntryConfirmation, toggleWallpaperModeFromTray } = require('./wallpaper/wallpaperEntryRequest.cjs');
 const windowsWallpaperModule = require('./wallpaper/windowsWallpaperController.cjs');
 const { createWindowsWallpaperTargetResolver } = require('./wallpaper/windowsWallpaperTarget.cjs');
 const { createWindowsWallpaperMouseInjector } = require('./wallpaper/windowsWallpaperMouse.cjs');
@@ -60,6 +65,7 @@ const {
   toScreenHitRects,
 } = require('./wallpaper/macWallpaperHitPanels.cjs');
 const { createMacDesktopClickGuard, isAccessibilityTrusted } = require('./wallpaper/macDesktopClickGuard.cjs');
+const { createTextInputOverlay, registerTextInputOverlayIpc } = require('./wallpaper/textInputOverlay.cjs');
 const {
   WALLPAPER_DISPLAY_SETTING_KEY,
   normalizeWallpaperDisplayChoice,
@@ -68,23 +74,8 @@ const {
   shouldMoveWallpaper,
   describeWallpaperDisplays,
 } = require('./wallpaper/wallpaperDisplay.cjs');
-const { createKugouApiBridge } = require('./kugou/kugouApiBridge.cjs');
 const { createExternalUrlOpener } = require('./externalUrlPolicy.cjs');
 const { createSenderGuardedHandler } = require('./ipcAccessGuard.cjs');
-const { createQishuiApiBridge } = require('./qishui/qishuiApiBridge.cjs');
-const { createFnmusicApiBridge, FN_MUSIC_SCHEME, FN_MUSIC_PRIVILEGED_SCHEME } = require('./fnmusic/fnmusicApiBridge.cjs');
-const { createQishuiMediaPolicy } = require('./qishui/mediaCors.cjs');
-const { createBodianApiBridge } = require('./bodian/bodianApiBridge.cjs');
-const { createBodianMediaPolicy } = require('./bodian/mediaCors.cjs');
-const { createIssuedMediaPolicy } = require('./netease/neteaseUnblock.cjs');
-const { createYtmApiBridge } = require('./ytm/ytmApiBridge.cjs');
-const { createCompanionClient } = require('./appleMusic/companionClient.cjs');
-const { createCompanionRequestHandler } = require('./appleMusic/companionIpc.cjs');
-const { createYtmSandbox } = require('./ytm/sandbox.cjs');
-const { YTM_AUDIO_PRIVILEGED_SCHEME, YTM_AUDIO_SCHEME } = require('./ytm/audio.cjs');
-const { createSpotifyApiBridge } = require('./spotify/spotifyApiBridge.cjs');
-const { SPOTIFY_AUDIO_PRIVILEGED_SCHEME, SPOTIFY_AUDIO_SCHEME } = require('./spotify/audio.cjs');
-const { createQqAuthSessionRepository } = require('./qq/qqAuthSessionRepository.cjs');
 const { DEFAULT_DISCORD_APPLICATION_ID, createDiscordPresenceController } = require('./discordPresence.cjs');
 const { createVoiceInputPauseMonitor } = require('./voiceInputPause.cjs');
 const { createWindowSystemMenuGuard } = require('./windowSystemMenu.cjs');
@@ -93,6 +84,8 @@ const { createWindowsThumbar } = require('./windowsThumbar.cjs');
 const { createDisplaySleepBlocker } = require('./displaySleepBlocker.cjs');
 const { createVideoExportFileWriter } = require('./videoExportFileWriter.cjs');
 const { finalizeVideoExportFile } = require('./videoExportMp4.cjs');
+const { createExportFfmpegResolver } = require('./alphaExport/exportFfmpeg.cjs');
+const { registerAlphaExportIpc } = require('./alphaExport/alphaExportIpc.cjs');
 const { createLyricApi } = require('./lyricApi.cjs');
 const { createLocalCoverAssetStore, getLocalCoverAssetDirectory } = require('./localCoverAssets.cjs');
 const {
@@ -103,13 +96,22 @@ const {
   resolveReleaseChannel,
 } = require('./updateChannels.cjs');
 const { discoverUpdateVersion, settleWithin } = require('./updateCheckMirrors.cjs');
-const { resolveCacheLimit, selectEvictions } = require('./audioCachePrune.cjs');
+const { readNetRequestText } = require('./netRequestText.cjs');
+const { bindSafeNetFetch } = require('./safeNetFetch.cjs');
+
+// Electron's net.fetch, except that a status no Response can hold rejects instead of crashing main (safeNetFetch.cjs).
+const safeNetFetch = bindSafeNetFetch(electronNet);
+const { createUpdateDownloadPhase } = require('./updateDownloadPhase.cjs');
+const { describeCachedBlockmapCheck, getUpdaterCacheDir, removeStaleCachedBlockmap } = require('./updateCachedBlockmap.cjs');
+const { createUpdateLog } = require('./updateLog.cjs');
+const { createSourcePruneLimit, resolveCacheLimit, selectEvictions, sourceCacheEntries, sourceCacheEntryOf } = require('./audioCachePrune.cjs');
 const { removeAudioCacheFileOfSize } = require('./audioCacheRemove.cjs');
 const { createAnalysisHost } = require('./analysis/host.cjs');
 const { createAcousticsHost } = require('./acoustics/host.cjs');
 const { steamAudioLibraryPath } = require('./acoustics/phonon.cjs');
 const { createSceneScreenHost } = require('./scenes/screenCapture.cjs');
 const { createDebugHost, runtimeLine } = require('./debug/debugHost.cjs');
+const { createPerfCheckHost } = require('./perfCheck.cjs');
 const { createCrashLog, installCrashHandlers, flushPageStorage } = require('./debug/crashLog.cjs');
 const { measureLeftovers, removeDownloadedLeftovers } = require('./analysis/modelPaths.cjs');
 const { resolveLinuxPasswordStore } = require('./linuxPasswordStore.cjs');
@@ -126,6 +128,8 @@ const { registerHifiIpc } = require('./hifi/hifiIpc.cjs');
 const { createPipewireProbe, collectOwnPids } = require('./hifi/pipewireProbe.cjs');
 const { createApprovedMpvPathStore, isReservedHifiSettingKey } = require('./hifi/approvedMpvPath.cjs');
 const { registerMprisIpc } = require('./hifi/mpris/mprisIpc.cjs');
+const { NATIVE_SMTC_SETTING_KEY, applyNativeSmtcSetting, probeWinrt } = require('./systemMediaControls/nativeSmtcSetting.cjs');
+const { registerSmtcIpc } = require('./systemMediaControls/smtcIpc.cjs');
 const { sanitizeDualTheme: sanitizeGeneratedDualTheme } = require('../shared/themeSanitizer.cjs');
 const {
   aiProviderLabel,
@@ -179,25 +183,27 @@ protocol.registerSchemesAsPrivileged([
     },
   },
   MOD_PROTOCOL_PRIVILEGED_SCHEME,
-  YTM_AUDIO_PRIVILEGED_SCHEME,
-  SPOTIFY_AUDIO_PRIVILEGED_SCHEME,
-  FN_MUSIC_PRIVILEGED_SCHEME,
+  // Old media addresses of built-in sources that saved data may still hold (a platform's folia-<id>://): the
+  // mod system answers them from the mod's _media routes (builtinSources.cjs's legacyMediaSchemes).
+  ...legacyMediaPrivilegedSchemes(BUILTIN_LEGACY_MEDIA_SCHEMES),
 ]);
 
-// Trusts only the known KuGou media CDN hostname mismatch while preserving TLS checks elsewhere.
+// Certificate errors are refused, TLS checks kept everywhere, except where a source declares a host.
 app.on('certificate-error', (event, _webContents, requestUrl, error, _certificate, callback) => {
-  let isAllowedKugouMediaRequest = false;
-  try {
-    const parsedUrl = new URL(requestUrl);
-    isAllowedKugouMediaRequest =
-      parsedUrl.protocol === 'https:' &&
-      parsedUrl.hostname === 'fs.youthandroid2.kugou.com' &&
-      error === 'net::ERR_CERT_COMMON_NAME_INVALID';
-  } catch {
-    isAllowedKugouMediaRequest = false;
-  }
+  // Folium 2.0: a running source mod's manifest may name hosts whose certificate name mismatch is accepted
+  // (`sources[].certificateExceptions`, listed in its enable confirmation).
+  const isDeclaredBySourceMod = (() => {
+    try {
+      const parsedUrl = new URL(requestUrl);
+      return parsedUrl.protocol === 'https:'
+        && error === 'net::ERR_CERT_COMMON_NAME_INVALID'
+        && Boolean(modSystem?.allowsCertificateException(parsedUrl.hostname));
+    } catch {
+      return false;
+    }
+  })();
 
-  if (isAllowedKugouMediaRequest) {
+  if (isDeclaredBySourceMod) {
     event.preventDefault();
     callback(true);
     return;
@@ -285,13 +291,29 @@ if (process.platform === 'darwin' && process.arch === 'x64') {
 }
 
 const store = new Store({ projectName: 'Folia' });
+// Read before anything writes either store: a fresh profile (freshProfile.cjs: this config store and the mod-system
+// store both empty) is asked which sources it uses on the start prompt (Folium 2.0 plan §5.3, modSystem.cjs) and
+// starts with community mods on. One that only lost its config store still has its mod records, and is not fresh.
+const isFreshProfile = judgeFreshProfile({
+  readConfigStore: () => store,
+  readModSystemStore: () => new Store({ name: MOD_SYSTEM_STORE_NAME }),
+});
+// Folium 2.0: the community mods switch, given once to a profile that has none (communityMods.cjs), before
+// anything reads it or the mod system's master switch (on by default from Folium 2.0): on for a fresh profile.
+const communityModsMigrated = migrateCommunityModsSetting(store, { freshProfile: isFreshProfile });
+if (communityModsMigrated !== null) {
+  const why = isFreshProfile ? ' (a fresh profile)' : communityModsMigrated ? ' (the mod system was on)' : '';
+  console.info(`[Mods] community mods switch recorded for this profile: ${communityModsMigrated ? 'on' : 'off'}${why}`);
+}
 // Before ready: the GPU process reads its switches when it starts.
 const gpuPreferenceApplied = applyGpuPreference({ app, store });
+// Before ready as well (#1506): when Folia registers the Windows SMTC itself, Chromium's own one is switched off.
+const nativeSmtcStatus = applyNativeSmtcSetting({ store, appendFeature: appendChromiumFeature, probe: probeWinrt });
 const readActiveGpu = createActiveGpuReader(app);
 const transcodeService = createTranscodeService({
   app,
   protocol,
-  net: electronNet,
+  net: { fetch: safeNetFetch },
   onCacheWrite: pruneMediaCache,
 });
 // HiFi: an mpv child plays local and Navidrome songs bit-perfectly. Main only spawns it, relays the
@@ -301,10 +323,14 @@ let hifiIpc = null;
 const hifiRuntimeManifest = require('../shared/mpvRuntimeManifest.json');
 const getHifiUserDataPath = () => app.getPath('userData');
 const hifiSystemVersion = process.platform === 'darwin' ? process.getSystemVersion() : null;
+// 原生毛玻璃在 Windows 上靠 Acrylic 背景材质，Windows 11 22H2（build 22621）起才有；更早的系统上
+// 存着的开关当作关，免得窗口背景被设成全透明却没有材质（preload 的 nativeBlurSupported 同一判断）。
+const NATIVE_BLUR_SUPPORTED = process.platform !== 'win32'
+  || Number(String(require('os').release()).split('.')[2]) >= 22621;
 const hifiInstaller = createMpvRuntimeInstaller({
   manifest: hifiRuntimeManifest,
   getUserDataPath: getHifiUserDataPath,
-  fetchFn: (url, options) => electronNet.fetch(url, options),
+  fetchFn: safeNetFetch,
   systemVersion: hifiSystemVersion,
   onProgress: progress => hifiIpc?.broadcastInstallProgress(progress),
 });
@@ -316,7 +342,7 @@ const hifiRuntime = createMpvRuntime({
 });
 const hifiBridge = createSourceBridge({
   http,
-  fetchFn: (url, options) => electronNet.fetch(url, options),
+  fetchFn: safeNetFetch,
   requestRead: (ownerId, request) => hifiIpc.requestRead(ownerId, request),
   randomBytes: crypto.randomBytes,
 });
@@ -364,94 +390,21 @@ const hifiMpris = process.platform === 'linux'
     getArtworkDirectory: () => path.join(app.getPath('userData'), 'mpris-artwork'),
   })
   : null;
+// Windows (#1506, opt-in): main registers the SMTC itself (on a hidden window of its own), for the web and the
+// HiFi route alike, so other programs get the cover at the chosen size instead of Chromium's 150 px thumbnail.
+const nativeSmtc = registerSmtcIpc({
+  ipcMain,
+  isTrustedSender: event => isTrustedMainWindowContents(event.sender),
+  getMainWindow: () => mainWindow,
+  status: nativeSmtcStatus,
+  nativeImage,
+  fetch: safeNetFetch,
+});
+if (nativeSmtcStatus.active) {
+  console.info('[SMTC] Folia registers the system media controls itself; Chromium\'s are off for this run');
+}
 // Last resort for every way out, app.exit() included: an mpv left behind would keep playing.
 process.on('exit', () => hifiSession.killSync());
-// KuGou credentials stay inside the main process and are encrypted lazily after Electron is ready.
-// The bridge refuses Linux's plaintext `basic_text` fallback and degrades to an in-memory session.
-const kugouApiBridge = createKugouApiBridge({ store, safeStorage });
-const qishuiMediaPolicy = createQishuiMediaPolicy();
-// 飞牛音乐桥：服务器与凭据由主进程 safeStorage 加密保存（渲染进程只发操作）；播放/封面走
-// 自定义协议（协议 handler 实时转发，无需本地 HTTP 代理、无需启动时恢复）。
-const fnMusicApiBridge = createFnmusicApiBridge({ store, safeStorage });
-const qishuiApiBridge = createQishuiApiBridge({ store, safeStorage, fetch: (url, options) => electronNet.fetch(url, options),
-  onAudioSource: url => qishuiMediaPolicy.register(url),
-});
-const bodianMediaPolicy = createBodianMediaPolicy();
-// 内置音源（UnblockNeteaseMusic）发出去的第三方 CDN 地址：同样需要 CORS 注入，否则 crossOrigin="anonymous"
-// 的播放元素根本不会加载它们（见 setupCorsBypassHandlers）。
-const neteaseUnblockMediaPolicy = createIssuedMediaPolicy();
-const bodianApiBridge = createBodianApiBridge({ store, safeStorage,
-  onAudioSource: url => bodianMediaPolicy.register(url),
-  requestFactory: (options, onResponse) => {
-    const request = electronNet.request(options);
-    request.on('response', onResponse);
-    return request;
-  },
-});
-// YouTube Music talks to Google from its own network partition and without a cookie jar: the
-// account is carried by a request header, and stored cookies would tie the guest sessions to it.
-// (The library sends one cookie of its own making, a random visitor id and the time zone, on the
-// request that opens each session; nothing Google sets is kept or sent back.) Sessions exist only
-// after app ready, hence the lazy lookup; like the update check, the partition follows the system
-// proxy.
-const ytmSandbox = createYtmSandbox({ BrowserWindow, session, isAllowed: () => Boolean(mainWindow && !mainWindow.isDestroyed()) });
-let ytmNetwork = null;
-const getYtmNetwork = () => {
-  if (!ytmNetwork) {
-    const ses = session.fromPartition('folia-ytm');
-    ytmNetwork = ses.setProxy({ mode: 'system' }).catch(() => {}).then(() => ses);
-  }
-  return ytmNetwork;
-};
-const ytmApiBridge = createYtmApiBridge({ store, safeStorage,
-  fetch: async (input, init) => (await getYtmNetwork()).fetch(input instanceof URL ? input.href : input, { ...init, credentials: 'omit' }),
-  evaluate: code => ytmSandbox.evaluate(code),
-  language: () => getMainLocaleKey(),
-  // The browser window of the web sign-in runs on this folder; the bridge removes it when a
-  // sign-in ends.
-  signInFolder: () => path.join(app.getPath('userData'), 'ytm-sign-in'),
-});
-// Development and packaged builds both use the system-WebView host; no alternate browser runtime.
-const { resolveNativeExecutable } = require('./appleMusic/nativePaths.cjs');
-const appleMusicClient = createCompanionClient({
-  nativeExecutablePath: resolveNativeExecutable({
-    platform: process.platform, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
-    projectRoot: path.join(__dirname, '..'),
-    override: process.env.ELECTRON_DEV === 'true' ? process.env.FOLIA_APPLE_MUSIC_NATIVE : '',
-  }),
-  profilePath: path.join(app.getPath('userData'), 'apple-music-companion'),
-});
-let spotifyNetwork = null;
-const getSpotifyNetwork = () => {
-  if (!spotifyNetwork) {
-    const ses = session.fromPartition('folia-spotify');
-    spotifyNetwork = ses.setProxy({ mode: 'system' }).catch(() => {}).then(() => ses);
-  }
-  return spotifyNetwork;
-};
-const spotifyApiBridge = createSpotifyApiBridge({ store, safeStorage,
-  fetch: async (input, init) => (await getSpotifyNetwork()).fetch(input instanceof URL ? input.href : input, { ...init, credentials: 'omit' }),
-  openExternal: url => shell.openExternal(url),
-  language: () => getMainLocaleKey(),
-  audioDirectory: () => path.join(getConfiguredCacheDirectory(), 'spotify'),
-  onAudioKept: limitBytes => pruneMediaCache(limitBytes),
-  // Soloist (the program the person downloads) keeps its pairing and its cache under the app's data.
-  soloistPaths: {
-    data: () => path.join(app.getPath('userData'), 'soloist', 'data'),
-    cache: () => path.join(app.getPath('userData'), 'soloist', 'cache'),
-  },
-  chooseSoloistFile: async () => {
-    const owner = BrowserWindow.getFocusedWindow();
-    const options = {
-      properties: ['openFile'],
-      defaultPath: app.getPath('downloads'),
-      filters: process.platform === 'win32' ? [{ name: 'Soloist', extensions: ['exe'] }] : [],
-    };
-    const chosen = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
-    return chosen.canceled ? null : chosen.filePaths[0] ?? null;
-  },
-});
-const qqAuthSessionRepository = createQqAuthSessionRepository({ store, safeStorage });
 // AI API keys are sealed with safeStorage instead of sitting in config.json as plaintext, and never
 // leave the main process: the renderer only sees AI_API_KEYS_CONFIGURED (#586).
 const aiCredentials = createAiCredentialStore({ store, safeStorage });
@@ -2282,6 +2235,9 @@ const mainLocale = {
     dialogCancel: '取消',
     crashTitle: 'Folia 遇到了问题',
     crashMessage: '程序发生了一次崩溃，日志已保存。把它发给开发者能帮助定位问题。',
+    crashBlockedStartMessage: '页面进程刚启动就被结束了，通常是安全软件拦下了 Folia。',
+    crashBlockedStartDetail: '卡巴斯基不认识 Folia.exe 时，会把它放进受限制的组，由「系统监控」拦下页面进程。\n\n办法：在卡巴斯基的「受信任的应用程序」里添加 Folia.exe，并勾选「不监控应用程序活动」。只把信任组改成「受信任」不管用。其他安全软件请把 Folia.exe 加进信任名单或排除项。\n\n改完后退出 Folia 再重新打开。日志已保存在下面的位置，还是不行请把它发给开发者。',
+    crashQuit: '退出 Folia',
     crashOpenFolder: '打开日志所在文件夹',
     crashClose: '关闭',
   },
@@ -2317,6 +2273,9 @@ const mainLocale = {
     dialogCancel: '取消',
     crashTitle: 'Folia 遇到了問題',
     crashMessage: '程式發生了一次崩潰，日誌已儲存。把它發給開發者能幫助定位問題。',
+    crashBlockedStartMessage: '頁面程序剛啟動就被結束了，通常是安全軟體攔下了 Folia。',
+    crashBlockedStartDetail: '卡巴斯基不認識 Folia.exe 時，會把它放進受限制的組，由「系統監控」攔下頁面程序。\n\n辦法：在卡巴斯基的「受信任的應用程式」裡新增 Folia.exe，並勾選「不監控應用程式活動」。只把信任組改成「受信任」不管用。其他安全軟體請把 Folia.exe 加進信任名單或排除項。\n\n改完後退出 Folia 再重新開啟。日誌已儲存在下面的位置，還是不行請把它發給開發者。',
+    crashQuit: '退出 Folia',
     crashOpenFolder: '開啟日誌所在資料夾',
     crashClose: '關閉',
   },
@@ -2352,6 +2311,9 @@ const mainLocale = {
     dialogCancel: 'Cancel',
     crashTitle: 'Folia ran into a problem',
     crashMessage: 'The app crashed and a log has been saved. Sending it to the developer helps track the problem down.',
+    crashBlockedStartMessage: 'The page process was ended as soon as it started. Security software is usually what blocks it.',
+    crashBlockedStartDetail: 'When Kaspersky does not recognize Folia.exe, it puts it in a restricted group and its System Watcher stops the page process.\n\nWhat helps: in Kaspersky, add Folia.exe to "Trusted applications" and tick "Do not monitor application activity". Moving it to the Trusted group alone does not help. In other security software, add Folia.exe to the trusted list or the exclusions.\n\nThen quit Folia and open it again. A log has been saved at the path below; if this keeps happening, send it to the developer.',
+    crashQuit: 'Quit Folia',
     crashOpenFolder: 'Open Log Folder',
     crashClose: 'Close',
   },
@@ -2387,6 +2349,9 @@ const mainLocale = {
     dialogCancel: 'Batal',
     crashTitle: 'Folia mengalami masalah',
     crashMessage: 'Aplikasi mengalami crash dan log telah disimpan. Mengirimkannya ke pengembang membantu menemukan masalahnya.',
+    crashBlockedStartMessage: 'Proses halaman dihentikan begitu dimulai, biasanya karena perangkat lunak keamanan memblokir Folia.',
+    crashBlockedStartDetail: 'Jika Kaspersky tidak mengenali Folia.exe, aplikasi ini dimasukkan ke grup terbatas dan System Watcher menghentikan proses halaman.\n\nSolusinya: di Kaspersky, tambahkan Folia.exe ke "Aplikasi tepercaya" dan centang "Jangan pantau aktivitas aplikasi". Hanya memindahkannya ke grup Tepercaya tidak membantu. Di perangkat lunak keamanan lain, tambahkan Folia.exe ke daftar tepercaya atau pengecualian.\n\nSetelah itu keluar dari Folia dan buka lagi. Log telah disimpan di lokasi di bawah ini; jika masih terjadi, kirimkan ke pengembang.',
+    crashQuit: 'Keluar dari Folia',
     crashOpenFolder: 'Buka Folder Log',
     crashClose: 'Tutup',
   },
@@ -2422,6 +2387,9 @@ const mainLocale = {
     dialogCancel: 'Hủy',
     crashTitle: 'Folia đã gặp sự cố',
     crashMessage: 'Ứng dụng đã gặp sự cố và tệp nhật ký đã được lưu. Gửi nhật ký cho nhà phát triển sẽ giúp giải quyết vấn đề.',
+    crashBlockedStartMessage: 'Tiến trình trang bị kết thúc ngay khi vừa khởi động, thường là do phần mềm bảo mật chặn Folia.',
+    crashBlockedStartDetail: 'Khi Kaspersky không nhận ra Folia.exe, nó xếp ứng dụng vào nhóm bị hạn chế và System Watcher chặn tiến trình trang.\n\nCách khắc phục: trong Kaspersky, thêm Folia.exe vào "Ứng dụng tin cậy" và chọn "Không giám sát hoạt động của ứng dụng". Chỉ chuyển sang nhóm Tin cậy thì không có tác dụng. Với phần mềm bảo mật khác, hãy thêm Folia.exe vào danh sách tin cậy hoặc danh sách loại trừ.\n\nSau đó thoát Folia và mở lại. Nhật ký đã được lưu ở vị trí bên dưới; nếu vẫn lỗi, hãy gửi nhật ký cho nhà phát triển.',
+    crashQuit: 'Thoát Folia',
     crashOpenFolder: 'Mở thư mục nhật ký',
     crashClose: 'Đóng',
   },
@@ -2669,6 +2637,9 @@ const backgroundThrottling = createBackgroundThrottling({
 // Chromium's fragmented MP4 leaves the movie duration at the first fragment (#549); patch it
 // from the fragment timeline once recording ends.
 const videoExportFileWriter = createVideoExportFileWriter({ finalizeFile: finalizeVideoExportFile });
+// The ffmpeg of the transparent export (the user's choice in Settings, else a checked search), shared by
+// the host's own export and the mods' api.render.exportVideo.
+const exportFfmpegResolver = createExportFfmpegResolver({ store, appGetAppPath: () => app.getAppPath() });
 // 「精确录制」：慢速采集的视频由完整版 ffmpeg 合成（应用自带的裁剪版编不了视频）。
 const preciseVideoExport = require('./preciseVideoExport.cjs');
 let preciseFfmpegStatus = { available: false, path: null };
@@ -2694,17 +2665,6 @@ let windowStateSaveTimer = null;
 let wallpaperModeRelaunchTimer = null;
 let wallpaperModeRelaunchGeneration = 0;
 const x11WallpaperWindows = new WeakSet();
-// Must match CLICK_THROUGH_UNLOCK_HOTSPOT in src/utils/clickThroughUnlockHotspot.ts (the renderer
-// runs the same hit test on mousemove). The width covers the unlock button and the media buttons
-// that come up to its left while click-through is on, in every titlebar layout: window buttons
-// left or right, with or without the fullscreen and record buttons (each extra button shifts the
-// row 44px further in).
-const MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT = {
-  width: 224,
-  height: 40,
-  rightInset: 176,
-  topInset: 4,
-};
 const MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOVER_INTERVAL_MS = 150;
 const DEFAULT_WINDOW_BOUNDS = {
   width: 1200,
@@ -2727,9 +2687,6 @@ const OBS_BROWSER_SOURCE_ENABLED_SETTING_KEY = 'OBS_BROWSER_SOURCE_ENABLED';
 const OBS_BROWSER_SOURCE_TOKEN_SETTING_KEY = 'OBS_BROWSER_SOURCE_TOKEN';
 const OBS_BROWSER_SOURCE_PORT_SETTING_KEY = 'OBS_BROWSER_SOURCE_PORT';
 const LYRIC_API_ENABLED_SETTING_KEY = 'LYRIC_API_ENABLED';
-// 内置音源默认打开：只有网易给不出可播地址（灰色 / 会员档位不够 / 只有试听片段）时才介入，
-// 能正常播放的歌曲链接一律不受影响。
-const NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY = 'NETEASE_AUDIO_UNBLOCK_ENABLED';
 const DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY = 'DISCORD_RICH_PRESENCE_ENABLED';
 const MINIMIZE_TO_TRAY_SETTING_KEY = 'MINIMIZE_TO_TRAY';
 const CLOSE_TO_TRAY_SETTING_KEY = 'CLOSE_TO_TRAY';
@@ -2875,15 +2832,18 @@ function getPublicSettings() {
     [TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY]: readStoredBoolean(TRANSPARENT_PLAYER_BACKGROUND_SETTING_KEY, false),
     [DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY]: readStoredBoolean(DISCORD_RICH_PRESENCE_ENABLED_SETTING_KEY, false),
     [LYRIC_API_ENABLED_SETTING_KEY]: readStoredBoolean(LYRIC_API_ENABLED_SETTING_KEY, false),
-    [NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY]: readStoredBoolean(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, true),
-    [VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY]: readStoredBoolean(VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY, false),
+        [VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY]: readStoredBoolean(VOICE_INPUT_PAUSE_ENABLED_SETTING_KEY, false),
     [PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY]: readStoredBoolean(PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY, false),
-    [MOD_SYSTEM_ENABLED_SETTING_KEY]: readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, false),
+    // On by default from Folium 2.0; a profile that switched it off keeps it off.
+    [MOD_SYSTEM_ENABLED_SETTING_KEY]: readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, true),
+    // Shown only: it is written through folia-mods:set-community (a native confirmation), never save-settings.
+    [COMMUNITY_MODS_SETTING_KEY]: readStoredBoolean(COMMUNITY_MODS_SETTING_KEY, false),
     [BACKGROUND_THROTTLING_SETTING_KEY]: readStoredBoolean(BACKGROUND_THROTTLING_SETTING_KEY, false),
     [UPDATE_CHANNEL_SETTING_KEY]: getCurrentReleaseChannel().id,
-    'enable_player_page_native_blur': store.get('enable_player_page_native_blur') === true,
+    'enable_player_page_native_blur': NATIVE_BLUR_SUPPORTED && store.get('enable_player_page_native_blur') === true,
     'wallpaper_attach_mode': process.platform === 'win32' ? wallpaperWindowsAttachMode : null,
     [GPU_PREFERENCE_SETTING_KEY]: normalizeGpuPreference(store.get(GPU_PREFERENCE_SETTING_KEY)),
+    [NATIVE_SMTC_SETTING_KEY]: nativeSmtcStatus.supported && readStoredBoolean(NATIVE_SMTC_SETTING_KEY, false),
     [WALLPAPER_MODE_SETTING_KEY]: isWallpaperModeEnabled(),
     [WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY]: readStoredBoolean(WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY, false),
     [WALLPAPER_MAC_AUTOHIDE_DOCK_SETTING_KEY]: readStoredBoolean(WALLPAPER_MAC_AUTOHIDE_DOCK_SETTING_KEY, true),
@@ -2967,7 +2927,6 @@ const stageApi = createStageApi({
   stageApiTokenSettingKey: STAGE_API_TOKEN_SETTING_KEY,
   stageApiPortSettingKey: STAGE_API_PORT_SETTING_KEY,
   defaultStageApiPort: DEFAULT_STAGE_API_PORT,
-  getNeteasePort: () => neteaseBackend.getPort(),
   // Local tools read the address and token from here instead of asking the user to copy the token.
   connectionFilePath: resolveStageConnectionFilePath({ userDataDir: app.getPath('userData') }),
 });
@@ -3000,6 +2959,19 @@ const displaySleepBlocker = createDisplaySleepBlocker(powerSaveBlocker);
 // The developer debug module: the runtime log and the memory monitor, both switched from
 // Settings > Developer. Created BEFORE the analysis host, which logs through it.
 createDebugHost({ app, ipcMain, store, BrowserWindow, isTrustedSender: isFirstPartyWindowContents });
+// The performance check's window (electron/perfCheck.cjs, src/components/perfCheck/).
+const perfCheckHost = createPerfCheckHost({
+  app,
+  ipcMain,
+  BrowserWindow,
+  screen,
+  preloadPath: path.join(__dirname, 'preload.cjs'),
+  iconPath: APP_ICON_PATH,
+  loadAppEntry,
+  isolateFirstPartyWindow,
+  isFirstPartyWindowContents,
+  getMainWindow: () => mainWindow,
+});
 logLinuxVulkanChoice(linuxVulkan, linuxGraphicsMode);
 
 const analysisHost = createAnalysisHost({
@@ -3529,33 +3501,23 @@ function refreshTrayMenu() {
       checked: isWallpaperModeEnabled(),
       click: () => {
         const nextEnabled = !isWallpaperModeEnabled();
-        // Entering is a user-initiated switch, so the first entry asks for confirmation through the
-        // renderer and then enters through save-settings. Once the renderer has recorded that first
-        // entry, there is no dialog left to show: enter directly instead of bringing the window
-        // forward for nothing. Leaving never needs a confirmation.
-        if (
-          nextEnabled &&
-          !readStoredBoolean(WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY, false) &&
-          requestWallpaperEntryConfirmation({ mainWindow, focusMainWindow, isClickThroughActive: () => mainWindowClickThroughEnabled })
-        ) {
-          // The click already flipped the checkbox; nothing is entered until the user confirms.
-          refreshTrayMenu();
-          return;
-        }
         // NOTE: no Electron window calls here. Calling setAlwaysOnTop/setIgnoreMouseEvents
         // on the window right before the entry poisons the upcoming simple-full-screen
         // presentation (measured on-device: the content is presented 33pt low, leaving an
         // empty menu-bar strip above the wallpaper). The wallpaper entry asserts click-
         // through and the always-on-top state itself (state-only flip + level sink).
-        store.set(WALLPAPER_MODE_SETTING_KEY, nextEnabled);
-        if (nextEnabled) {
-          // Either the renderer already accepted the warning, or it could not answer (destroyed,
-          // loading, crashed, click-through) and the click wins over the dialog. Entering counts
-          // as the first use either way, so the next tray click must not ask again.
-          store.set(WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY, true);
-        }
+        const outcome = toggleWallpaperModeFromTray({
+          nextEnabled,
+          isEntryConfirmed: () => readStoredBoolean(WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY, false),
+          requestConfirmation: () => requestWallpaperEntryConfirmation({ mainWindow, focusMainWindow, isClickThroughActive: () => mainWindowClickThroughEnabled }),
+          writeWallpaperMode: enabled => store.set(WALLPAPER_MODE_SETTING_KEY, enabled),
+          recordEntryConfirmed: () => store.set(WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY, true),
+        });
+        // When it asked, the click already flipped the checkbox; nothing is entered until the user confirms.
         refreshTrayMenu();
-        scheduleWallpaperModeRelaunch(nextEnabled);
+        if (outcome === 'switched') {
+          scheduleWallpaperModeRelaunch(nextEnabled);
+        }
       },
     }] : []),
     ...(wallpaperDisplayItem ? [wallpaperDisplayItem] : []),
@@ -3762,7 +3724,7 @@ function isolateFirstPartyWindow(win) {
   });
 }
 
-// 应用自己的页面：开发时同一个源（http://localhost:3000），打包后同一个 index.html（file:，查询参数可以不同）。
+// 应用自己的页面：开发时同一个源（Vite，默认 http://localhost:3000），打包后同一个 index.html（file:，查询参数可以不同）。
 function isSameAppPage(currentUrl, nextUrl) {
   try {
     const current = new URL(currentUrl);
@@ -3840,15 +3802,6 @@ function setupFileSystemAccessPermissionHandlers() {
 function setupCorsBypassHandlers() {
   const ses = session.defaultSession;
 
-  const getKugouMediaRequestInfo = details => {
-    const parsedUrl = new URL(details.url);
-    const isMediaRequest = details.resourceType === 'media' || parsedUrl.hostname.startsWith('fs.');
-    return isMediaRequest ? {
-      protocol: parsedUrl.protocol,
-      hostname: parsedUrl.hostname,
-      resourceType: details.resourceType,
-    } : null;
-  };
   ses.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = { ...details.responseHeaders };
     const originUrl = details.url;
@@ -3858,16 +3811,8 @@ function setupCorsBypassHandlers() {
       const parsedUrl = new URL(originUrl);
       const hostname = parsedUrl.hostname;
       isTargetDomain =
-        hostname === 'qq.com' ||
-        hostname.endsWith('.qq.com') ||
-        hostname === 'y.gtimg.cn' ||
-        hostname === 'kugou.com' ||
-        hostname.endsWith('.kugou.com') ||
-        // Bodian audio and cover CDNs may omit CORS headers needed by Web Audio and canvas/WebGL.
-        bodianMediaPolicy.allows(details) ||
-        qishuiMediaPolicy.allows(details) ||
-        // 内置音源返回的第三方地址（酷我 / 酷狗 / 咪咕等的 CDN）同样不带 CORS 头。
-        neteaseUnblockMediaPolicy.allows(details);
+        // Folium 2.0: the rules source mods register with api.media.allow (electron/modSystem/mediaRules.cjs).
+        Boolean(modSystem?.mediaRules.allows(details));
     } catch (error) {
       isTargetDomain = false;
     }
@@ -3882,17 +3827,8 @@ function setupCorsBypassHandlers() {
     callback({ cancel: false, responseHeaders });
   });
 
-  ses.webRequest.onBeforeRedirect(details => { bodianMediaPolicy.followRedirect(details); qishuiMediaPolicy.followRedirect(details); });
-  ses.webRequest.onBeforeRedirect(details => neteaseUnblockMediaPolicy.followRedirect(details));
-
-  ses.webRequest.onErrorOccurred({ urls: ['*://*.kugou.com/*'] }, details => {
-    const requestInfo = getKugouMediaRequestInfo(details);
-    if (!requestInfo) return;
-    if (requestInfo.resourceType === 'media' && details.error === 'net::ERR_FAILED') return;
-    console.warn('[KuGouMedia] request:error', {
-      ...requestInfo,
-      error: details.error,
-    });
+  ses.webRequest.onBeforeRedirect(details => {
+    modSystem?.mediaRules.followRedirect(details);
   });
 }
 
@@ -3911,14 +3847,9 @@ function removeCorsResponseHeaders(responseHeaders) {
 
 function isAllowedLyricProxyHost(hostname) {
   return (
-    hostname === 'qq.com' ||
-    hostname.endsWith('.qq.com') ||
-    hostname === 'y.gtimg.cn' ||
-    hostname === 'kugou.com' ||
-    hostname.endsWith('.kugou.com') ||
-    hostname === 'kgimg.com' ||
-    hostname.endsWith('.kgimg.com') ||
-    hostname === 'api.amll.dev'
+    hostname === 'api.amll.dev' ||
+    // Folium 2.0: `sources[].lyricRelayHosts` of a running source mod (listed in its enable confirmation).
+    Boolean(modSystem?.isLyricRelayHost(hostname))
   );
 }
 
@@ -3929,7 +3860,20 @@ function isAmllDbHost(hostname) {
   return hostname === 'api.amll.dev';
 }
 
+// A request of the host's anonymous lyric fallback (`init.use === 'fallback'`): let through by the shared table only,
+// for the platforms this build carries (electron/lyricFallbackRelay.cjs). It goes out through Node's fetch, which
+// carries no cookie of the app's sessions. Answers rather than throws, so that the page can tell the relay's own
+// refusal or failure (`relay`) from the platform's answer.
+let lyricFallbackRelay = null;
+function proxyLyricFallbackRequest(targetUrlStr, init) {
+  lyricFallbackRelay ??= createDesktopLyricFallbackRelay({ packaged: app.isPackaged, appPath: app.getAppPath(), env: process.env });
+  return lyricFallbackRelay(targetUrlStr, init);
+}
+
 async function proxyLyricRequest(targetUrlStr, init = {}) {
+  if (init?.use === 'fallback') {
+    return proxyLyricFallbackRequest(targetUrlStr, init);
+  }
   const targetUrl = new URL(targetUrlStr);
   const hostname = targetUrl.hostname;
   const isAmllDbRequest = isAmllDbHost(hostname);
@@ -4069,7 +4013,7 @@ async function fetchWithOptionalSystemProxy(url, options, useSystemProxy) {
   const ses = await ensureSystemProxySession();
   const proxy = await ses.resolveProxy(typeof url === 'string' ? url : url.url);
   console.log('[AI Proxy] resolved proxy for request:', proxy);
-  return ses.fetch(url, options);
+  return bindSafeNetFetch(electronNet, ses)(url, options);
 }
 
 function getUpdateCheckEnabled() {
@@ -4157,6 +4101,39 @@ function isPackagedUpdateRuntime() {
   return app.isPackaged && process.env.ELECTRON_DEV !== 'true' && process.env.NODE_ENV !== 'development';
 }
 
+// Which of the updater's downloads (only the changed blocks, or the whole installer) is running.
+const updateDownloadPhase = createUpdateDownloadPhase();
+let lastUpdateDownloadMode = null;
+let updateLog = null;
+
+function getUpdateLog() {
+  if (!updateLog) {
+    updateLog = createUpdateLog({ filePath: path.join(app.getPath('userData'), 'logs', 'updater.log') });
+  }
+  return updateLog;
+}
+
+// Run before every download the updater starts: removes a cached blockmap that does not describe the
+// cached installer, which would make the differential download fail (electron/updateCachedBlockmap.cjs).
+// Not during a download, which has read its blockmap already.
+function prepareUpdaterCacheForDownload() {
+  if (process.platform !== 'win32' || updateState.status === 'downloading') {
+    return;
+  }
+  const cacheDir = getUpdaterCacheDir({
+    resourcesPath: process.resourcesPath,
+    localAppData: process.env.LOCALAPPDATA,
+    homeDir: app.getPath('home'),
+  });
+  if (!cacheDir) {
+    return;
+  }
+  const line = describeCachedBlockmapCheck(removeStaleCachedBlockmap(cacheDir), app.getVersion());
+  if (line) {
+    getUpdateLog()[line.level](line.text);
+  }
+}
+
 const updateState = {
   status: 'idle',
   currentVersion: normalizeVersion(app.getVersion()),
@@ -4235,6 +4212,7 @@ function setupAutoUpdater() {
     return;
   }
 
+  updater.logger = getUpdateLog();
   updater.autoDownload = false;
   if (getCurrentReleaseChannel().updateEnabled) {
     configureAutoUpdaterChannel(updater);
@@ -4247,6 +4225,12 @@ function setupAutoUpdater() {
 
   updater.on('update-available', (info) => {
     const version = normalizeVersion(info?.version);
+    updateDownloadPhase.setInstaller(info);
+    if (updateState.status !== 'downloading') {
+      // No download running: the next one, started by the updater itself when auto-update is on, is new.
+      updateDownloadPhase.restart();
+      lastUpdateDownloadMode = null;
+    }
     setUpdateState({
       status: 'available',
       availableVersion: version || null,
@@ -4273,6 +4257,13 @@ function setupAutoUpdater() {
   });
 
   updater.on('download-progress', (progress) => {
+    const { mode, fallback } = updateDownloadPhase.phaseOf(progress);
+    if (mode !== null && mode !== lastUpdateDownloadMode) {
+      getUpdateLog().info(fallback
+        ? 'Differential download failed, downloading the full installer'
+        : `Downloading the update: ${mode}`);
+      lastUpdateDownloadMode = mode;
+    }
     setUpdateState({
       status: 'downloading',
       error: null,
@@ -4280,6 +4271,8 @@ function setupAutoUpdater() {
         percent: typeof progress.percent === 'number' ? progress.percent : 0,
         transferred: progress.transferred,
         total: progress.total,
+        mode,
+        fallback,
       },
       githubFailed: false,
     });
@@ -4376,6 +4369,12 @@ async function downloadAvailableUpdate() {
   }
 
   try {
+    // The updater hands back the running download instead of starting another: only a new one starts over.
+    if (updateState.status !== 'downloading') {
+      prepareUpdaterCacheForDownload();
+      updateDownloadPhase.restart();
+      lastUpdateDownloadMode = null;
+    }
     setUpdateState({ status: 'downloading', error: null, downloadProgress: null });
     await updater.downloadUpdate();
   } catch (error) {
@@ -4432,6 +4431,10 @@ async function checkForUpdates({ manual = false } = {}) {
     }
 
     updater.autoDownload = getAutoUpdateEnabled();
+    if (updater.autoDownload) {
+      // The updater starts the download itself when the check finds an update.
+      prepareUpdaterCacheForDownload();
+    }
     await runUpdaterCheck(updater);
   } catch (error) {
     // GitHub could not be read: the public proxies can still say whether there is a new version.
@@ -4443,20 +4446,21 @@ async function checkForUpdates({ manual = false } = {}) {
 }
 
 // Reads one update metadata file through its own session, so refreshing proxy state cannot interrupt
-// playback, provider requests or other live connections on the default one.
-async function readUpdateMetadataText(url, signal) {
-  const ses = session.fromPartition('folia-update-check');
-  const response = await ses.fetch(url, {
+// playback, provider requests or other live connections on the default one. Through net.request, not
+// session.fetch: a mirror answering a status outside 200-599 would make Electron's fetch throw out of reach
+// of any catch and take the main process down (netRequestText.cjs).
+function readUpdateMetadataText(url, signal) {
+  return readNetRequestText({
+    net: electronNet,
+    session: session.fromPartition('folia-update-check'),
+    url,
     headers: {
       Accept: 'text/yaml, text/plain',
       'User-Agent': `Folia/${app.getVersion()}`,
     },
     signal,
+    maxBytes: 256 * 1024,
   });
-  if (!response.ok) {
-    throw new Error(`Update metadata request to ${new URL(url).host} failed: ${response.status} ${response.statusText}`);
-  }
-  return response.text();
 }
 
 // Finds the newest version without the updater: from GitHub, then from the public proxies when GitHub
@@ -4864,21 +4868,30 @@ async function removeAudioCacheEntry(name) {
   ]);
 }
 
-/** Every file the media-cache budget counts: original audio, transcodes, and Spotify's encrypted files. */
+/** Every file the media-cache budget counts: original audio, transcodes, and source mods' own. */
 async function listMediaCacheEntries() {
-  const [audioEntries, transcodeEntries, spotifyEntries] = await Promise.all([
+  const [audioEntries, transcodeEntries, sourceEntries] = await Promise.all([
     listAudioCacheEntries(),
     transcodeService.listCacheEntries(),
-    spotifyApiBridge.audioFiles.list(),
+    // What the running source mods keep in caches of their own (api.cache.provideEntries): one budget with the rest.
+    modSystem ? modSystem.sourceCaches.list() : [],
   ]);
   return [
     ...audioEntries.map(entry => ({ ...entry, name: `audio:${entry.name}` })),
     ...transcodeEntries.map(entry => ({ ...entry, name: `transcode:${entry.name}` })),
-    ...spotifyEntries.map(entry => ({ ...entry, name: `spotify:${entry.name}` })),
+    ...sourceCacheEntries(sourceEntries),
   ];
 }
 
-/** Prunes original, transcoded and Spotify audio as one media-cache budget. */
+/*
+ * The media cache limit the main window last named, and a source mod's api.cache.requestPrune(limitBytes?) against it
+ * (audioCachePrune.cjs createSourcePruneLimit: until the window has named one, a request without a limit is left alone).
+ */
+const sourcePruneLimit = createSourcePruneLimit((limitBytes) => pruneMediaCache(limitBytes));
+const noteMediaCacheLimit = sourcePruneLimit.note;
+const pruneMediaCacheForSource = sourcePruneLimit.pruneForSource;
+
+/** Prunes original and transcoded audio and source mods' caches as one media-cache budget. */
 async function pruneMediaCache(limitBytes, protectedTranscodeEntry = null) {
   const resolvedLimit = resolveCacheLimit(limitBytes);
   if (resolvedLimit === Infinity) return;
@@ -4900,7 +4913,10 @@ async function pruneMediaCache(limitBytes, protectedTranscodeEntry = null) {
     for (const name of selectEvictions(entries, effectiveLimit)) {
       if (name.startsWith('audio:')) await removeAudioCacheEntry(name.slice('audio:'.length));
       else if (name.startsWith('transcode:')) await transcodeService.removeCacheEntry(name.slice('transcode:'.length));
-      else if (name.startsWith('spotify:')) await spotifyApiBridge.audioFiles.remove(name.slice('spotify:'.length));
+      else {
+        const sourceEntry = sourceCacheEntryOf(name);
+        if (sourceEntry) await modSystem?.sourceCaches.remove(sourceEntry.modId, sourceEntry.id);
+      }
     }
   } catch (error) {
     console.warn('[AudioCache] Failed to prune media cache directories', error);
@@ -4957,7 +4973,7 @@ async function clearAudioCacheDirectory() {
     await Promise.all([
       fsp.rm(getAudioCacheDirectory(), { recursive: true, force: true }),
       transcodeService.clearCache(),
-      spotifyApiBridge.audioFiles.clear(),
+      modSystem?.sourceCaches.clear(),
     ]);
   } catch (error) {
     console.warn('[AudioCache] Failed to clear cache directory', error);
@@ -5046,67 +5062,30 @@ async function clearCoverCacheDirectory() {
 }
 
 const { createNetworkRecorder } = require('./networkRecorder.cjs');
-const { createNeteaseBackend } = require('./netease/neteaseBackend.cjs');
-const { createQqBackend } = require('./qq/qqBackend.cjs');
 const { registerLoginBackendIpc } = require('./loginBackendIpc.cjs');
+const { registerQishuiRetiredNoticeIpc } = require('./qishuiRetiredNotice.cjs');
+
+// 内置汽水音源移除后的一次性说明：只对本机存着汽水登录的人弹一次；用户没选装存档版时清掉那份登录。
+registerQishuiRetiredNoticeIpc({ ipcMain, store, isTrustedSender: isFirstPartyWindowContents });
 
 // 主线程里内嵌后端的出站连接记录：要在它们发出请求之前开始订阅。工作线程里发出的请求另有一份记录（见 networkRecorder.cjs）。
 const networkRecorder = createNetworkRecorder();
 networkRecorder.start();
 
-function broadcastToWindows(channel, payload) {
-  BrowserWindow.getAllWindows().forEach((win) => {
-    if (!win.isDestroyed()) {
-      win.webContents.send(channel, payload);
-    }
-  });
-}
-
-// 网易云本地 API 的包不在主线程里加载，在工作线程里加载和运行（原因见 neteaseApiWorker.cjs）。
-// 拉起本身（网络请求）在 app ready 之后由 start() 进行。
-// 内置音源挂在这条请求管线的最内层：登录网易云之后，网易自己给不出可播地址的歌由内置的
-// UnblockNeteaseMusic/server 取第三方音源地址（见 electron/netease/neteaseUnblock.cjs，实例在工作线程里，
-// 因为请求管线也在那里）。它是懒加载的，线程创建它不会把 UNM 提前 require 进去。
-// 开关存在 settings 里，线程只镜像它；换出来的地址逐条回来登记进 CORS 白名单。
-const neteaseBackend = createNeteaseBackend({
-  broadcast: broadcastToWindows,
-  // 和主线程里没人接的 rejection 同一个去处：写一份报告，不打断用户。
-  onUnhandledRejection: (reason) => {
-    crashLog.reportError('unhandledRejection', reason, { announceToUser: false });
-  },
-  readAudioUnblockEnabled: () => readStoredBoolean(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, true),
-  writeAudioUnblockEnabled: (enabled) => store.set(NETEASE_AUDIO_UNBLOCK_ENABLED_SETTING_KEY, Boolean(enabled)),
-  onAudioUnblockAudioUrl: (url) => neteaseUnblockMediaPolicy.register(url),
-});
-// 确定由本进程运行应用以后就开线程，让它先加载包，不等 ready：主线程接下来有一百多毫秒在等
-// Electron 自己初始化，线程正好用上。重复启动的实例和壁纸模式的跳板进程不运行应用，不开。
-// 不放到文件开头去开得更早：量过一次（4 个慢核，推迟 jsdom 之前），线程加载完的时刻和现在分不出
-// 先后，首页却晚了约 130 毫秒能用；原因没有查。
-mainProcessStartupPromise.then((startupResult) => {
-  if (startupResult !== 'duplicate' && startupResult !== 'spawned') {
-    neteaseBackend.preload();
-  }
-}, () => {
-  // 启动准备本身失败时，ready 的处理函数里等的是同一个 promise，由那里报出来；这里不再报一遍。
-});
-
-// Runs @yakult-green-tea/qq-music-api in-process. Device identifiers remain in their existing file;
-// account credentials are owned by the API and cross this boundary only through an encrypted
-// main-process repository. The renderer continues to receive only an opaque session token.
-const qqBackend = createQqBackend({
-  broadcast: broadcastToWindows,
-  networkRecorder,
-  getStateFilePath: () => path.join(app.getPath('userData'), 'qq-auth-state', 'qq-device.json'),
-  authSessionRepository: qqAuthSessionRepository,
-});
-
 function isElectronDevRuntime() {
   return process.env.ELECTRON_DEV === 'true' || process.env.NODE_ENV === 'development';
 }
 
+// 开发时页面从哪里来：Vite，默认 3000 端口。同一台机器上并行开第二份 dev 版（另一个工作树）时，
+// 用 FOLIA_DEV_SERVER_PORT 让它连自己的那个 Vite；只换端口，主机始终是 localhost。
+function getDevServerOrigin() {
+  const port = Number(process.env.FOLIA_DEV_SERVER_PORT);
+  return `http://localhost:${Number.isInteger(port) && port > 0 && port < 65536 ? port : 3000}`;
+}
+
 function loadAppEntry(win, query = {}) {
   if (isElectronDevRuntime()) {
-    const url = new URL('http://localhost:3000');
+    const url = new URL(getDevServerOrigin());
     Object.entries(query).forEach(([key, value]) => {
       url.searchParams.set(key, String(value));
     });
@@ -5262,7 +5241,7 @@ async function handleObsBrowserSourceHttpRequest(req, res) {
     }
 
     if (isElectronDevRuntime()) {
-      const devUrl = new URL('http://localhost:3000');
+      const devUrl = new URL(getDevServerOrigin());
       devUrl.searchParams.set('obs', '1');
       devUrl.searchParams.set('token', requestUrl.searchParams.get('token') || '');
       devUrl.searchParams.set('obsPort', String(getConfiguredObsBrowserSourcePort()));
@@ -5419,12 +5398,7 @@ async function rebuildMainWindowWithPlaybackHandoff(reason, stillWanted = () => 
 // the window that did can no longer reach them once it is replaced (its requests are refused).
 function pauseExternalPlayersNobodyFollows(reason) {
   console.log('[Electron] no window takes the playback over; pausing the players outside the window', { reason });
-  appleMusicClient.pauseIfRunning().catch((error) => {
-    console.warn('[Electron] the companion player could not be paused', error);
-  });
-  spotifyApiBridge.pauseSoloist().catch((error) => {
-    console.warn('[Electron] Soloist could not be paused', error);
-  });
+  modSystem?.notePlayersOrphaned(reason);
 }
 
 function clearPendingWindowPlaybackHandoffRequests() {
@@ -5474,13 +5448,15 @@ function isCursorInsideMainWindowClickThroughUnlockHotspot() {
 
   const bounds = mainWindow.getBounds();
   const cursor = screen.getCursorScreenPoint();
-  const scale = process.platform === 'darwin' ? mainWindow.webContents.getZoomFactor() : 1;
+  // The hotspot is in CSS pixels; with 界面缩放 (#1264) one of them is getZoomFactor() window pixels.
+  const scale = mainWindow.webContents.getZoomFactor();
   // Docked DevTools can make the page narrower than the native window.
   return isCursorInsideUnlockHotspot({
     bounds, cursor,
     hotspot: resolveUnlockHotspot(MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT, {
       nativeTrafficLights: mainWindow.__nativeTrafficLights === true,
       side: mainWindowUnlockHoverRequests.getSide(),
+      scale,
     }),
     side: mainWindowUnlockHoverRequests.getSide(),
     viewportWidth: process.platform === 'darwin' ? mainWindowUnlockHoverRequests.getViewportWidth() : null,
@@ -5909,7 +5885,11 @@ function fitMainWindowBoundsToExportSize(exportSize) {
     return null;
   }
 
-  const exportDpr = mainWindow.__dpr && mainWindow.__dpr > 0 ? mainWindow.__dpr : 1;
+  // The renderer's devicePixelRatio counts the page zoom (界面缩放, #1264); window sizes are in
+  // window pixels, so take it back out to get physical pixels per window pixel.
+  const pageDpr = mainWindow.__dpr && mainWindow.__dpr > 0 ? mainWindow.__dpr : 1;
+  const zoom = mainWindow.webContents.getZoomFactor();
+  const exportDpr = zoom > 0 ? pageDpr / zoom : pageDpr;
   const cssWidth = Math.max(1, Math.round(exportSize.width / exportDpr));
   const cssHeight = Math.max(1, Math.round(exportSize.height / exportDpr));
   mainWindow.setContentSize(cssWidth, cssHeight, false);
@@ -5984,7 +5964,7 @@ function createWindow(options = {}) {
     && !isWallpaperModeEnabled()
     && !useWallpaperGeometry
     && readStoredBoolean(USE_NATIVE_MAC_TRAFFIC_LIGHTS_SETTING_KEY, false);
-  const enableNativeBlur = store.get('enable_player_page_native_blur') === true;
+  const enableNativeBlur = NATIVE_BLUR_SUPPORTED && store.get('enable_player_page_native_blur') === true;
   let win;
   try {
     win = new BrowserWindow({
@@ -6081,6 +6061,16 @@ function createWindow(options = {}) {
     }
   });
 
+  // #1506: the page that fed Folia's own SMTC is gone or has been replaced: take the session down
+  // until the new page pushes its state, so the system does not keep showing a track nobody plays.
+  // did-navigate fires once a main-frame, cross-document navigation (a reload too) has committed, so a
+  // navigation that will-navigate cancels (isolateFirstPartyWindow) leaves the session alone.
+  win.webContents.on('render-process-gone', () => {
+    if (win === mainWindow) nativeSmtc.suspend();
+  });
+  win.webContents.on('did-navigate', () => {
+    if (win === mainWindow) nativeSmtc.suspend();
+  });
   // Watchdog trigger point 1: a crashed renderer breaks the wallpaper connection.
   win.webContents.on('render-process-gone', (_event, details) => {
     // Whatever ended it, the page that may have been stuck is gone.
@@ -6150,6 +6140,7 @@ function createWindow(options = {}) {
 
   mainWindow = win;
   isolateFirstPartyWindow(win);
+  modSystem?.noteMainWindowChanged();
   if (useMacNativeTrafficLights) {
     // 先藏起来，等渲染层按标题栏 reveal 再放出，避免启动时红绿灯常驻在沉浸页面上。
     // 常驻标题栏设置的用户由渲染层随即打开（那个设置只存在渲染层，这里读不到）。
@@ -6219,6 +6210,9 @@ function createWindow(options = {}) {
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
+      // #1506: a destroyed window sends no render-process-gone; its page no longer feeds the SMTC.
+      nativeSmtc.suspend();
+      modSystem?.noteMainWindowChanged();
       macDockMenu.reset();
       // macOS keeps the app running when its window is closed, so no `before-quit` follows: for
       // the mods' start note, closing the window is the normal way out there (see `before-quit`).
@@ -6248,8 +6242,8 @@ function createWindow(options = {}) {
       if (remoteControlWindow && !remoteControlWindow.isDestroyed()) {
         remoteControlWindow.close();
       }
-      // The hidden YouTube Music sandbox window would otherwise keep the app from quitting.
-      ytmSandbox.destroy();
+      // The performance check's window, still running its GPU work, would otherwise keep the app from quitting.
+      perfCheckHost.close();
       refreshTrayMenu();
     }
   });
@@ -6308,6 +6302,9 @@ function recreateMainWindowWithTransparencyMode(enabled, handoff = null) {
   }
 
   const previousWindow = mainWindow;
+  // #1506: the old window is destroyed without a render-process-gone or a navigation of its own: take Folia's
+  // own SMTC session down now, so it does not keep the old page's last state until the new page pushes.
+  nativeSmtc.suspend();
   saveWindowState(previousWindow);
   // Capture the monitor the app window is on *before* it is destroyed: the wallpaper window that
   // replaces it must land on that display, and a maximized window never updates WINDOW_BOUNDS, so
@@ -6421,7 +6418,7 @@ app.whenReady().then(async () => {
 
   if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
     const backend = safeStorage.getSelectedStorageBackend();
-    // Without a real backend the KuGou and QQ repositories keep credentials in memory only, so this
+    // Without a real backend the encrypted sign-in stores keep credentials in memory only, so this
     // line is the fastest way to tell a lost-login report apart from an authentication bug.
     if (backend === 'basic_text' || !safeStorage.isEncryptionAvailable()) {
       console.warn('[Electron] No OS credential encryption available; online accounts will not persist', {
@@ -6442,9 +6439,6 @@ app.whenReady().then(async () => {
   setupVideoExportDisplayMediaHandler();
   setupCorsBypassHandlers();
   localCoverAssetStore.registerProtocolHandler(protocol, electronNet);
-  protocol.handle(YTM_AUDIO_SCHEME, request => ytmApiBridge.handleAudioRequest(request));
-  protocol.handle(SPOTIFY_AUDIO_SCHEME, request => spotifyApiBridge.handleAudioRequest(request));
-  protocol.handle(FN_MUSIC_SCHEME, request => fnMusicApiBridge.handleProtocolRequest(request));
   // Transcode fallback is an optional degradation path; a failure preparing it must never keep
   // the rest of this handler, createWindow() included, from running.
   try {
@@ -6476,11 +6470,6 @@ app.whenReady().then(async () => {
   });
 
   setupAutoUpdater();
-  // Not awaited: this performs network round trips (xeapi key, anonymous token) that used to keep
-  // the window from appearing at all on a slow or blocked route. Status reaches the renderer over
-  // netease-api-status-changed, and get-netease-port reports null until the server is listening.
-  void neteaseBackend.start();
-  await qqBackend.start();
   try {
     await stageApi.startStageServerIfNeeded();
   } catch (error) {
@@ -6503,6 +6492,49 @@ app.whenReady().then(async () => {
       macController.configureDockRecovery();
       void macController.recoverStrandedDock();
     }
+  }
+  // Folium 2.0 (plan §5.2): the mod system exists before the main window, and the source mods (built-in
+  // ones first) start now, before it; ordinary mods start after it, as before (`modSystem.start()` below).
+  try {
+    modSystem = createModSystem({
+      app,
+      BrowserWindow,
+      getMainWindow: () => mainWindow,
+      getLocaleKey: getMainLocaleKey,
+      isFeatureEnabled: () => readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, true),
+      // Community mods (communityMods.cjs): read here, written by the mod system after its own confirmation. No record
+      // reads as off (fail closed): a fresh profile is on only through the record the migration above wrote.
+      isCommunityEnabled: () => readStoredBoolean(COMMUNITY_MODS_SETTING_KEY, false),
+      writeCommunityEnabled: (enabled) => store.set(COMMUNITY_MODS_SETTING_KEY, Boolean(enabled)),
+      // The windows that run the app with the preload: each shows the community mods switch by itself.
+      getFirstPartyWindows: () => [mainWindow, remoteControlWindow],
+      hostStore: store,
+      freshProfile: isFreshProfile,
+      diagnostics: loginDiagnostics,
+      reportError: (where, error) => crashLog.reportError(where, error, { announceToUser: false }),
+      requestCachePrune: (limitBytes) => pruneMediaCacheForSource(limitBytes),
+      // api.cache.legacyDir: a built-in source's cache of before, in the media cache folder the listener chose.
+      legacyCacheDir: (name) => path.join(getConfiguredCacheDirectory(), name),
+      openExternal: (url) => openExternalUrl(url),
+      resolveExportFfmpeg: () => exportFfmpegResolver.resolve(),
+      // api.native.path / load: the native files the app ships for a built-in source (electron/modSystem/nativeFiles.cjs).
+      // A file that is not there (a development run that has not built it, a broken install) is as unavailable as one
+      // the system has no build of: the source says so at once instead of starting what cannot start.
+      nativePath: (name) => {
+        const resolved = resolveNativeFile(name, {
+          platform: process.platform, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath,
+          projectRoot: path.join(__dirname, '..'), env: process.env,
+        });
+        if (!resolved) return null;
+        if (fs.existsSync(resolved)) return resolved;
+        console.warn('[Mods] A native file of a built-in source is missing', { name });
+        return null;
+      },
+    });
+    modSystem.registerIpc();
+    modSystem.startSources();
+  } catch (error) {
+    console.error('[Mods] Failed to initialize the mod system', error);
   }
   createWindow();
   focusMainWindow();
@@ -6647,18 +6679,13 @@ app.whenReady().then(async () => {
   voiceInputPauseMonitor.syncState();
 
   try {
-    modSystem = createModSystem({
-      app,
-      BrowserWindow,
-      getMainWindow: () => mainWindow,
-      getLocaleKey: getMainLocaleKey,
-      isFeatureEnabled: () => readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, false),
-    });
-    modSystem.registerIpc();
+    if (!modSystem) {
+      throw new Error('the mod system was not made before the window');
+    }
     // Loads the enabled mods. If the last start never got to its end, it asks first whether to
     // start without mods this time, and loads once the answer is in (modSystem.cjs `start`).
     modSystem.start();
-    if (readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, false)) {
+    if (readStoredBoolean(MOD_SYSTEM_ENABLED_SETTING_KEY, true)) {
       void modSystem.probeFfmpeg();
     }
   } catch (error) {
@@ -6713,19 +6740,18 @@ app.on('window-all-closed', () => {
   }
 });
 
-// The bridges whose work under way holds a quit, each through its shutdown() (see before-quit).
-const quitHoldingBridges = [ytmApiBridge, spotifyApiBridge];
-// Set while a quit is held for such work (see before-quit).
+// Set while a quit is held for a source mod's work (see before-quit).
 let isQuitHeldForAccounts = false;
 
 app.on('before-quit', (event) => {
-  // Work of a bridge that must not be cut off: a web sign-in under way, whose ended browser leaves
-  // a folder holding a whole sign-in session to remove; a token renewal whose answer is not stored
-  // yet, as the next run may not be able to use the token it replaces. shutdown() answers a promise
-  // while there is such work, settled in 3 seconds at most. The quit is held until all have
-  // settled, and then asked for again; nothing below has run by then. A quit with no such work is
-  // not held, and neither is one that arrives while another is held.
-  const held = quitHoldingBridges.map(bridge => bridge.shutdown()).filter(Boolean);
+  // Work of a source mod that must not be cut off (its api.onBeforeQuit, through modSystem.prepareQuit): a
+  // token renewal whose answer is not stored yet, as the next run may not be able to use the token it
+  // replaces; a web sign-in under way, whose ended browser leaves a folder holding a whole sign-in session
+  // to remove; a program of its own still playing. prepareQuit() answers a promise while there is such work,
+  // settled in a few seconds at most. The quit is held until it has settled, and then asked for again;
+  // nothing below has run by then. A quit with no such work is not held, and neither is one that arrives
+  // while another is held.
+  const held = [modSystem?.prepareQuit()].filter(Boolean);
   if (held.length > 0 && !isQuitHeldForAccounts) {
     isQuitHeldForAccounts = true;
     event.preventDefault();
@@ -6767,6 +6793,8 @@ app.on('before-quit', (event) => {
   // parented leaves its last frame stuck on the desktop. killHelper() is the fallback for
   // anything that races the graceful path (the helper also self-detaches on stdin EOF).
   windowsWallpaper.detach();
+  // The typing window is a normal window and would otherwise keep the app alive past its main one.
+  wallpaperTextInput.dispose();
   // macOS wallpaper: stop the event tap and restore the Dock. Tap/level state dies with the
   // process, but the Dock is SYSTEM state — the async restore chain could be cut short by the
   // process exiting mid-way, so restore synchronously (execFileSync + killall Dock).
@@ -6808,7 +6836,6 @@ app.on('before-quit', (event) => {
     }
   }
   void discordPresence.destroy();
-  void qqBackend.stop();
   void lyricApi.stop();
 });
 
@@ -6874,6 +6901,66 @@ ipcMain.on('wallpaper-hit-regions', (event, rects) => {
   syncMacWallpaperHitPanels();
 });
 
+// Wallpaper mode: a text field opens a small focused window at itself, because the wallpaper window
+// is parented under the desktop and never receives keyboard or IME input (see
+// electron/wallpaper/textInputOverlay.cjs and docs/wallpaper-mode.md). The window is built here so
+// it is isolated like the app's other windows (D605); the session logic lives in the module.
+function loadWallpaperTextInputPage(win) {
+  if (isElectronDevRuntime()) {
+    win.loadURL(new URL('wallpaper-input.html', getDevServerOrigin()).toString());
+    return;
+  }
+  win.loadFile(path.join(__dirname, '../dist/wallpaper-input.html'));
+}
+
+function createWallpaperTextInputWindow(bounds) {
+  const win = new BrowserWindow({
+    ...bounds,
+    show: false,
+    frame: false,
+    thickFrame: false,
+    transparent: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    acceptFirstMouse: true,
+    autoHideMenuBar: true,
+    title: 'Folia',
+    webPreferences: {
+      preload: path.join(__dirname, 'wallpaperTextInputPreload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      webSecurity: true,
+      backgroundThrottling: false,
+      sandbox: true,
+    },
+  });
+  isolateFirstPartyWindow(win);
+  loadWallpaperTextInputPage(win);
+  return win;
+}
+
+const wallpaperTextInput = createTextInputOverlay({
+  getMainWindow: () => mainWindow,
+  createOverlayWindow: createWallpaperTextInputWindow,
+  getWorkAreas: () => screen.getAllDisplays().map(display => display.workArea),
+  isWallpaperModeEnabled,
+  // Wayland places top-level windows itself (Electron's x/y are ignored), so the typing window
+  // cannot cover the field there; text fields keep the old no-keyboard behaviour on Wayland.
+  isWindowPositioningSupported: () => !(process.platform === 'linux' && Boolean(process.env.WAYLAND_DISPLAY)),
+});
+
+registerTextInputOverlayIpc({
+  ipcMain,
+  overlay: wallpaperTextInput,
+  isTrustedOwner: isFirstPartyWindowContents,
+});
+
 // The 后台节流 switch as the main window sees it: in force (on, not standing down), and the window
 // minimised or hidden while it is.
 ipcMain.handle('background-throttling-get', (event) => (
@@ -6905,7 +6992,9 @@ ipcMain.handle('save-settings', firstParty('save-settings', (event, key, value) 
   }
   // The HiFi key is the old home of the approved mpv path (now in a file of main's own): nothing
   // reads it any more, and the renderer has no business writing it.
-  if (key === 'DISCORD_RICH_PRESENCE_APPLICATION_ID' || isReservedAiCredentialKey(key) || isReservedHifiSettingKey(key)) {
+  // The community mods switch lets third-party code run: only the mod system writes it, after the user confirmed
+  // in a native dialog (folia-mods:set-community). A page in the window (a mod among them) cannot set it here.
+  if (key === 'DISCORD_RICH_PRESENCE_APPLICATION_ID' || key === COMMUNITY_MODS_SETTING_KEY || isReservedAiCredentialKey(key) || isReservedHifiSettingKey(key)) {
     return getPublicSettings();
   }
   if (isAiCredentialKey(key)) {
@@ -6930,6 +7019,12 @@ ipcMain.handle('save-settings', firstParty('save-settings', (event, key, value) 
     }
     console.info(`[Gpu] Preference set to ${value}; takes effect on the next launch`);
   }
+  if (key === NATIVE_SMTC_SETTING_KEY) {
+    if (!nativeSmtcStatus.supported) {
+      return getPublicSettings();
+    }
+    console.info(`[SMTC] Folia's own system media controls set ${value ? 'on' : 'off'}; takes effect on the next launch`);
+  }
   if (
     key === MINIMIZE_TO_TRAY_SETTING_KEY ||
     key === CLOSE_TO_TRAY_SETTING_KEY ||
@@ -6946,6 +7041,7 @@ ipcMain.handle('save-settings', firstParty('save-settings', (event, key, value) 
     key === PREVENT_DISPLAY_SLEEP_DURING_PLAYBACK_SETTING_KEY ||
     key === MOD_SYSTEM_ENABLED_SETTING_KEY ||
     key === BACKGROUND_THROTTLING_SETTING_KEY ||
+    key === NATIVE_SMTC_SETTING_KEY ||
     key === WALLPAPER_MODE_SETTING_KEY ||
     key === WALLPAPER_ENTRY_CONFIRMED_SETTING_KEY ||
     key === WALLPAPER_FORWARD_MOUSE_SETTING_KEY ||
@@ -6965,11 +7061,10 @@ ipcMain.handle('save-settings', firstParty('save-settings', (event, key, value) 
     // Turning the switch off deactivates every running mod immediately rather
     // than only hiding the UI; turning it on discovers and activates whatever
     // the user had already confirmed.
-    try {
-      modSystem.loadAll();
-    } catch (error) {
+    // Through reloadChanged: a source mod that stops gets its onBeforeUnload first; ordinary mods restart as before.
+    modSystem.reloadChanged({ differential: false }).catch((error) => {
       console.error('[Mods] Failed to apply the mod system switch', error);
-    }
+    });
   }
 
   if (key === WALLPAPER_MODE_SETTING_KEY) {
@@ -7033,7 +7128,7 @@ ipcMain.handle('save-settings', firstParty('save-settings', (event, key, value) 
     }
   }
 
-  if (key === 'enable_player_page_native_blur') {
+  if (key === 'enable_player_page_native_blur' && NATIVE_BLUR_SUPPORTED) {
     if (!isTransparentPlayerBackgroundEnabled()) {
       if (mainWindow && !mainWindow.isDestroyed()) {
         const enableNativeBlur = Boolean(nextValue);
@@ -7334,7 +7429,14 @@ ipcMain.handle('has-audio-cache', firstParty('has-audio-cache', async (event, ca
 }));
 
 ipcMain.handle('save-audio-cache', firstParty('save-audio-cache', async (event, cacheKey, data, mimeType, limitBytes) => {
+  noteMediaCacheLimit(limitBytes);
   await writeAudioCacheEntry(cacheKey, data, mimeType, limitBytes);
+  return true;
+}));
+
+// The listener's media cache limit, named before a source keeps a file in a cache of its own (see noteMediaCacheLimit).
+ipcMain.handle('set-media-cache-limit', firstParty('set-media-cache-limit', async (event, limitBytes) => {
+  noteMediaCacheLimit(limitBytes);
   return true;
 }));
 
@@ -7406,92 +7508,22 @@ ipcMain.handle('clear-local-cover-assets', firstParty('clear-local-cover-assets'
 }));
 
 // 内嵌后端的端口、状态、重启、诊断快照与主动自检（electron/loginBackendIpc.cjs）。
-registerLoginBackendIpc({
-  ipcMain,
-  app,
-  safeStorage,
-  getDefaultSession: () => session.defaultSession,
-  neteaseBackend,
-  qqBackend,
-  isTrustedSender: isFirstPartyWindowContents,
+// 它交回登录诊断与自检的登记表（{ diagnostics }，Folium 2.0 接缝）：里面是还在宿主里的内嵌后端，音源模组的
+// api.diagnostics 往里登记。
+const loginBackend = registerLoginBackendIpc({
+    ipcMain,
+    app,
+    safeStorage,
+    getDefaultSession: () => session.defaultSession,
+    networkRecorder,
+    isTrustedSender: isFirstPartyWindowContents,
 });
-
-// Both channels reach the embedded KuGou API. `kugou-api-request` forwards the renderer's operation
-// and params verbatim, so it is a write-capable surface rather than a read-only one; the bridge keeps
-// its own operation allowlist, so what this guard adds is the caller surface. Trusted here means the
-// two first-party windows - the main window and the remote-control window, which runs the same app
-// and therefore the same online providers. `bodian-api-request` below gates the same way.
-//
-// Boundary, stated plainly: comparing webContents identity rejects other windows (a popup opened with
-// window.open carries the same preload). It cannot stop script already running inside a trusted
-// window - that is the CSP and preload layer's job, not this check's. isFirstPartyWindowContents is
-// defined next to the other trust checks (after isTrustedRemoteControlContents).
-
-ipcMain.handle('kugou-api-status', createSenderGuardedHandler({
-  channel: 'kugou-api-status',
-  // 只回传可用性、登录状态与错误：拒绝时给一个「没有这个能力」的取值，让调用方走 unavailable 分支。
-  isTrusted: isFirstPartyWindowContents,
-  onUntrusted: () => null,
-  handler: () => kugouApiBridge.getStatus(),
-}));
-ipcMain.handle('kugou-api-request', createSenderGuardedHandler({
-  channel: 'kugou-api-request',
-  isTrusted: isFirstPartyWindowContents,
-  handler: (_event, operation, params) => kugouApiBridge.request(operation, params),
-}));
-ipcMain.handle('qishui-api-request', (event, operation, params) => {
-  if (!isTrustedMainWindowContents(event.sender)) return { ok: false, error: { code: 'unavailable', message: 'Untrusted Qishui request' } };
-  return qishuiApiBridge.request(operation, params);
-});
-
-// 飞牛音乐请求桥：服务器与凭据保存在主进程，渲染进程只发操作；Cookie 认证头、
-// 自签名证书容忍都在主进程桥内完成（用受信窗口守卫）。
-ipcMain.handle('fnmusic-api-request', createSenderGuardedHandler({
-  channel: 'fnmusic-api-request',
-  isTrusted: (event) => isTrustedMainWindowContents(event.sender),
-  handler: (_event, operation, params) => {
-    const handlerByOperation = {
-      login: () => fnMusicApiBridge.login(params),
-      logout: () => fnMusicApiBridge.logout(params),
-      request: () => fnMusicApiBridge.request(params),
-      stream: () => fnMusicApiBridge.stream(params),
-      coverUrl: () => fnMusicApiBridge.coverUrl(params),
-      getStatus: () => {
-        const status = fnMusicApiBridge.getStatus();
-        return { ok: true, data: status };
-      },
-    };
-    const handler = handlerByOperation[operation];
-    if (!handler) return { ok: false, error: { code: 'unsupported', message: `Unknown FnMusic operation: ${operation}` } };
-    return handler();
-  },
-}));
-
-// 状态查询走异步 fnmusic-api-request('getStatus')，不再用 sendSync 同步 IPC（避免渲染主线程
-// 阻塞在 safeStorage 解密上；本地代理已删除，注释里"要同步拿本地代理端口"的前提已不存在）。
-
-ipcMain.handle('bodian-api-request', (event, operation, params) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    return { ok: false, error: { code: 'unavailable', message: 'Untrusted Bodian request' } };
-  }
-  return bodianApiBridge.request(operation, params);
-});
-ipcMain.handle('ytm-api-request', (event, operation, params) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    return { ok: false, error: { code: 'unavailable', message: 'Untrusted YouTube Music request' } };
-  }
-  return ytmApiBridge.request(operation, params);
-});
-ipcMain.handle('apple-music-request', createCompanionRequestHandler({
-  isTrusted: isTrustedMainWindowContents,
-  client: appleMusicClient,
-}));
-ipcMain.handle('spotify-api-request', (event, operation, params) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    return { ok: false, error: { code: 'unavailable', message: 'Untrusted Spotify request' } };
-  }
-  return spotifyApiBridge.request(operation, params);
-});
+// 音源模组的 api.diagnostics：登记进同一张表，快照与自检和登录窗口的两个通道答的一样。
+const loginDiagnostics = {
+    register: (sourceId, backend) => loginBackend.diagnostics.register(sourceId, backend),
+    snapshot: loginBackend.snapshot,
+    selfCheck: loginBackend.selfCheck,
+};
 
 ipcMain.handle('window-minimize', firstParty('window-minimize', () => {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -7789,24 +7821,6 @@ ipcMain.handle('lyric-api-publish', (event, lyrics, offset, clipStartMs) => {
   return lyricApi.publishLyricData(lyrics, offset, clipStartMs);
 });
 
-// 内置音源（网易云的第三方音源替换）状态与开关。状态里不含任何凭据，只有开关、成功 / 失败计数与最近一次音源。
-// 实例在工作线程里（请求管线在那里），这里两个句柄都是往线程发一次回话。
-ipcMain.handle('netease-unblock-get-status', (event) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    throw new Error('Untrusted renderer attempted to read the built-in audio source status.');
-  }
-  return neteaseBackend.getAudioUnblockStatus();
-});
-
-ipcMain.handle('netease-unblock-set-enabled', async (event, enabled) => {
-  if (!isTrustedMainWindowContents(event.sender)) {
-    throw new Error('Untrusted renderer attempted to change the built-in audio source state.');
-  }
-  const nextStatus = await neteaseBackend.setAudioUnblockEnabled(Boolean(enabled));
-  broadcastToWindows('netease-unblock-status-changed', nextStatus);
-  return nextStatus;
-});
-
 ipcMain.handle('discord-presence-get-status', (event) => {
   if (!isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to read Discord presence status.');
@@ -7929,11 +7943,11 @@ ipcMain.handle('global-shortcuts-set', (event, accelerators) => {
 });
 
 app.on('will-quit', () => {
-  appleMusicClient.close();
   stageApi.dispose();
   globalShortcutController?.dispose();
   hifiSession.killSync();
   hifiMpris?.dispose();
+  nativeSmtc.dispose();
   hifiInstaller.cancel();
 });
 
@@ -7971,7 +7985,8 @@ ipcMain.handle('remote-control-toggle', (event) => {
 });
 
 ipcMain.handle('remote-control-close', (event) => {
-  if (!isTrustedRemoteControlContents(event.sender)) {
+  // The remote window closes itself; the main window closes it from Settings → Remote Control.
+  if (!isTrustedRemoteControlContents(event.sender) && !isTrustedMainWindowContents(event.sender)) {
     throw new Error('Untrusted renderer attempted to close the remote control window.');
   }
 
@@ -8135,6 +8150,22 @@ ipcMain.handle('remote-control-send-command', (event, command) => {
 
   if (!mainWindow || mainWindow.isDestroyed()) {
     return false;
+  }
+
+  // The remote window's settings key: the settings open in the main window, so it comes up first,
+  // and must take clicks. As the wallpaper it sits under the desktop icons (or lets every click
+  // through on macOS), where a settings dialog could not be used: the key does nothing then.
+  if (command?.type === 'open-remote-settings') {
+    if (isX11WallpaperMode() || isWindowsWallpaperMode() || isMacWallpaperActive) {
+      console.info('[RemoteControl] Settings key ignored: the main window is the wallpaper');
+      return false;
+    }
+    if (mainWindowClickThroughEnabled) {
+      setMainWindowClickThroughEnabled(false);
+      console.info('[RemoteControl] Settings key turned main window click-through off');
+    }
+    focusMainWindow();
+    console.info('[RemoteControl] Settings key opened the remote settings page');
   }
 
   mainWindow.webContents.send('remote-control-command', command);
@@ -8673,6 +8704,18 @@ ipcMain.handle('precise-video-export-decode-audio-wav', async (event, audioPath)
     // 永远留在临时目录里，而没有任何清理会扫到这个根目录。
     await fsp.rm(outPath, { force: true }).catch(() => {});
   }
+});
+
+registerAlphaExportIpc({
+  ipcMain,
+  dialog,
+  app,
+  resolver: exportFfmpegResolver,
+  getModSystem: () => modSystem,
+  getMainWindow: () => mainWindow,
+  getSenderWindow: (event) => BrowserWindow.fromWebContents(event.sender),
+  isFirstParty: isFirstPartyWindowContents,
+  isMainWindowSender: (event) => isTrustedMainWindowContents(event.sender),
 });
 
 ipcMain.handle('debug-get-rendered-fonts', async (event, selector) => {

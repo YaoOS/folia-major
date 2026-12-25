@@ -9,6 +9,7 @@ import {
     type BinaryAssetWriteResult,
 } from './binaryAssetStore';
 import { lyricProxyWebUrl } from './lyricProxy';
+import { isCoverFetchedThroughProxy } from '../utils/coverUrl';
 
 interface StoredCoverDescriptor extends BinaryAssetWriteResult { }
 
@@ -23,22 +24,13 @@ const isStoredCoverDescriptor = (value: unknown): value is StoredCoverDescriptor
 
 const buildCoverRequestUrl = (coverUrl: string): string => {
     if (typeof window !== 'undefined' && window.electron) return coverUrl;
-    try {
-        const hostname = new URL(coverUrl).hostname;
-        if (hostname === 'y.gtimg.cn'
-            || hostname === 'kugou.com' || hostname.endsWith('.kugou.com')
-            || hostname === 'kgimg.com' || hostname.endsWith('.kgimg.com')) {
-            return lyricProxyWebUrl(coverUrl);
-        }
-    } catch {
-        return coverUrl;
-    }
-    return coverUrl;
+    // Which hosts send no CORS headers is their picture rules' to say (utils/coverUrl.ts).
+    return isCoverFetchedThroughProxy(coverUrl) ? lyricProxyWebUrl(coverUrl) : coverUrl;
 };
 
 // Also used where a remote cover's bytes are wanted once (a local collection cover taken from a song).
-export const fetchCoverBlob = async (coverUrl: string): Promise<Blob> => {
-    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors' });
+export const fetchCoverBlob = async (coverUrl: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await fetch(buildCoverRequestUrl(coverUrl), { mode: 'cors', signal });
     if (response.ok === false) throw new Error(`Cover request failed: ${response.status}`);
     return await response.blob();
 };
@@ -111,17 +103,26 @@ export async function saveCoverBlob(cacheKey: string, coverBlob: Blob): Promise<
 
 // Replaces the cached online cover used by local-song playback without changing the audio file.
 export async function cacheLocalSongOnlineCover(songId: string, coverUrl: string): Promise<boolean> {
-    const cacheKey = `cover_local_${songId}`;
+    const cacheKey = getLocalSongCoverCacheKey(songId);
     await removeCachedCover(cacheKey);
     try {
-        const descriptor = await writeCoverAsset(cacheKey, await fetchCoverBlob(coverUrl));
-        if (!descriptor) return false;
-        await saveToCache(cacheKey, descriptor);
-        return true;
+        return await storeLocalSongOnlineCover(songId, await fetchCoverBlob(coverUrl));
     } catch (error) {
         console.warn('[LocalMusic] Failed to cache matched cover:', error);
         return false;
     }
+}
+
+/** The per-song cover cache of a local song: the online cover it shows, whatever its URL (see the player's cover loading). */
+export const getLocalSongCoverCacheKey = (songId: string): string => `cover_local_${songId}`;
+
+/** Writes an already fetched online cover into a local song's cover cache; false when the asset store refused it. */
+export async function storeLocalSongOnlineCover(songId: string, coverBlob: Blob): Promise<boolean> {
+    const cacheKey = getLocalSongCoverCacheKey(songId);
+    const descriptor = await writeCoverAsset(cacheKey, coverBlob);
+    if (!descriptor) return false;
+    await saveToCache(cacheKey, descriptor);
+    return true;
 }
 
 export async function removeCachedCover(cacheKey: string): Promise<void> {

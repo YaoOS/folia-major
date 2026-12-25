@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { DEFAULT_CADENZA_TUNING, Line } from '../../../types';
 import { getLineRenderEndTime } from '../../../utils/lyrics/renderHints';
 import { resolveLyricPixelRatio } from '../../../utils/lyricRenderQuality';
-import { colorWithAlpha, mixColors } from '../colorMix';
+import { colorWithAlpha, mixColors } from '../../../utils/colorMix';
 import { prepareActiveAndUpcoming, useVisualizerRuntime } from '../runtime';
 import { type VisualizerSharedProps } from '../definition';
 import VisualizerShell from '../VisualizerShell';
@@ -21,6 +21,7 @@ import type {
 import {
     clearOverlayWordNodes,
     createOverlayWordNodes,
+    removeOverlayWordNodes,
     syncOverlayGlyphSpans,
     writeOverlayGlyphShadow,
     writeOverlayWord,
@@ -41,6 +42,9 @@ import {
     splitGraphemes,
 } from './cadenzaEnvelopes';
 import { buildPreparedState } from './cadenzaPreparedState';
+import { attachCadenzaHandwriting, hasModelGlyph, updateCadenzaHandwriting } from './cadenzaHandwriting';
+import { useStrokeWriteSource } from '../fontStrokes/useStrokeWriteSource';
+import { resolveThemeFontWeight } from '../../../utils/fontStacks';
 
 // This is the heavy layout mode.
 // The line does not just show up and animate; we first prebuild the active/upcoming lines,
@@ -76,6 +80,7 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
         hideTranslationSubtitle = false,
         subtitleOverlayLayout,
         isPreviewMode = false,
+        staticMode = false,
     } = props;
     const { t } = useTranslation();
     // 文字画布的分辨率倍数（#929）：全局挡位叠上这个样式的覆盖，预览不跟。经 ref 交给绘制循环，
@@ -108,6 +113,13 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
         getLineEndTime: getLineRenderEndTime,
     });
     const tuning = cadenzaTuning;
+    // 手写笔画：开关开着时才登记笔画服务；关着是 null，叠层节点照原样建（字重同 buildCanvasFont）
+    const handwriting = useStrokeWriteSource(
+        tuning.handwriting === true && showText && !staticMode,
+        theme,
+        resolveThemeFontWeight(theme, 700),
+        lines,
+    );
     const emptyFontSize = `clamp(${(1.5 * lyricsFontScale).toFixed(3)}rem, ${(3.5 * lyricsFontScale).toFixed(3)}vw, ${(2.25 * lyricsFontScale).toFixed(3)}rem)`;
     const { translationFontSize, upcomingFontSize } = resolveSubtitleFontSizes(lyricsFontScale);
 
@@ -424,8 +436,14 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
                     const shouldSplitGlow = wordRevealMode === 'normal' && !placementText.cjk && glyphs.length > 1;
                     const blurScale = 1 + energy * 0.22;
                     let overlayWord = overlayNodes.get(placement.id);
+                    // 手写的正文是按建节点时的字拆的：同一个落点 id 换了字（重新排版）就整个重建
+                    if (overlayWord?.hw && overlayWord.hw.text !== placement.text) {
+                        removeOverlayWordNodes(overlayWord);
+                        overlayWord = undefined;
+                    }
                     if (!overlayWord) {
                         overlayWord = createOverlayWordNodes();
+                        if (handwriting && hasModelGlyph(glyphs)) attachCadenzaHandwriting(overlayWord, glyphs, placement.text);
                         overlayNodes.set(placement.id, overlayWord);
                         overlay.appendChild(overlayWord.outer);
                     }
@@ -446,7 +464,8 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
                         filter: animatedState.blur > 0.05 ? `blur(${animatedState.blur.toFixed(2)}px)` : 'none',
                     });
 
-                    const glowTexts = shouldSplitGlow ? glyphs : [placement.text];
+                    // 手写笔画接上时光晕层也逐字拆开（没写完的字单独藏起来）
+                    const glowTexts = shouldSplitGlow || overlayWord.hw ? glyphs : [placement.text];
                     syncOverlayGlyphSpans(overlayWord, glowTexts);
 
                     if (shouldSplitGlow) {
@@ -466,7 +485,19 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
                         const intensity = getClassicGlowEnvelope(time, lineTiming, placement.word)
                             * clamp(animatedState.glowAlpha, 0, 1)
                             * Math.max(tuning.glowIntensity, 0);
-                        writeOverlayGlyphShadow(overlayWord, 0, buildDomTextShadow(placement.color, intensity, blurScale));
+                        const shadow = buildDomTextShadow(placement.color, intensity, blurScale);
+                        for (let glyphIndex = 0; glyphIndex < overlayWord.glyphSpans.length; glyphIndex += 1) {
+                            writeOverlayGlyphShadow(overlayWord, glyphIndex, shadow);
+                        }
+                    }
+                    if (overlayWord.hw && handwriting) {
+                        updateCadenzaHandwriting(
+                            overlayWord,
+                            placement,
+                            time,
+                            handwriting,
+                            getClassicGlowEnvelope(time, lineTiming, placement.word) * clamp(animatedState.glowAlpha, 0, 1) * Math.max(tuning.glowIntensity, 0),
+                        );
                     }
 
                 }
@@ -474,7 +505,7 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
 
             overlayNodes.forEach((nodes, key) => {
                 if (nodes.frame !== frameNumber) {
-                    nodes.outer.remove();
+                    removeOverlayWordNodes(nodes);
                     overlayNodes.delete(key);
                 }
             });
@@ -493,6 +524,7 @@ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
         audioPower,
         currentTime,
         activeLine,
+        handwriting,
         preparedState,
         showText,
         theme,

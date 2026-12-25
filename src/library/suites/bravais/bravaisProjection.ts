@@ -16,6 +16,7 @@ export const homeCardKind = (type: string | undefined): BravaisItemKind => {
         case 'album': return 'album';
         case 'artist': return 'artist';
         case 'folder': return 'folder';
+        case 'tag': return 'tag';
         case 'radio':
         case 'daily_recommendations': return 'feed';
         default: return 'playlist';
@@ -63,9 +64,15 @@ export type TrackDescription = {
     artists: readonly string[];
     album: string;
     coverUrl?: string;
+    /** coverUrl 是专辑借给这首的（它自己没封面，#1507），不是它自己的。 */
+    albumCoverLent?: boolean;
     durationMs: number;
     playbackKey: string;
     unavailable: boolean;
+    /** 副标题后面接的一句（混合来源的歌单里这首来自哪里、来源不在时的原因）；没有就不接。 */
+    note?: string;
+    /** 副标题的悬停说明（换过来源的行：原来是哪个来源的歌）；没有就不给。 */
+    hint?: string;
 };
 
 export const formatDuration = (durationMs: number) => {
@@ -98,13 +105,15 @@ export const projectCollectionTracks = (
         if (!key) return;
         const description = describeTrack(track);
         const listenCount = (track as UnifiedSong).listenCount;
-        const who = description.artists.join(', ') || description.album || unknownArtist;
+        const named = description.artists.join(', ') || description.album || unknownArtist;
+        const who = description.note ? `${named} · ${description.note}` : named;
         items.push({
             key,
             kind: 'track',
             title: track.name,
             subtitle: typeof listenCount === 'number' && listenCountLabel ? `${who} · ${listenCountLabel(listenCount)}` : who,
             coverUrl: description.coverUrl,
+            ...(description.albumCoverLent ? { albumCoverLent: true } : {}),
             badge: formatEntryBadge(index, tracks.length),
             badgeIsIndex: true,
             playbackKey: description.playbackKey,
@@ -112,6 +121,7 @@ export const projectCollectionTracks = (
             artists: description.artists,
             durationLabel: formatDuration(description.durationMs),
             unavailable: description.unavailable || undefined,
+            ...(description.hint ? { subtitleHint: description.hint } : {}),
         });
     });
     return items;

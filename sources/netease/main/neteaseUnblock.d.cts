@@ -1,0 +1,16 @@
+export const NETEASE_AUDIO_UNBLOCK_STORE_KEY: string;
+export const PLAYER_URL_PATHS: Set<string>;
+export function createNeteaseAudioUnblock(options?: any): any;
+export function createIssuedMediaPolicy(): any;
+export function applyUnblockResults(...args: any[]): any;
+export function collectUnblockCandidates(...args: any[]): any;
+export function createMemoryCache(...args: any[]): any;
+export function harvestSongMetadata(...args: any[]): any;
+export function harvestUnplayableIds(...args: any[]): any;
+export function hasLoggedInSession(...args: any[]): any;
+export function isPlayerUrlUri(...args: any[]): any;
+export function loadUnmMatcher(...args: any[]): any;
+export function needsReplacement(...args: any[]): any;
+export function parseRequestedIds(...args: any[]): any;
+export function parseSourceOrder(...args: any[]): any;
+export function toMatchMetadata(...args: any[]): any;

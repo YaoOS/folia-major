@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electron', {
     webUtils: {
@@ -12,6 +12,24 @@ contextBridge.exposeInMainWorld('electron', {
     // The same model's WebGPU export ({ weights, manifest }) for the renderer's own GPU runtime, or null.
     getBeatThisGpuWeights: (model) => ipcRenderer.invoke('automix-beat-this-gpu-weights', model),
     getHtdemucsGpuWeights: () => ipcRenderer.invoke('automix-beat-this-gpu-weights', 'htdemucs'),
+    getStrokesGpuWeights: () => ipcRenderer.invoke('nebbia-strokes-gpu-weights'),
+    // The performance check (electron/perfCheck.cjs): open its window, read every process's memory, hand
+    // the chosen settings to the main window, and, in the main window, receive them.
+    openPerfCheck: () => ipcRenderer.invoke('perf-check-open'),
+    getPerfCheckMetrics: () => ipcRenderer.invoke('perf-check-metrics'),
+    applyPerfCheckChoice: (choice) => ipcRenderer.invoke('perf-check-apply', choice),
+    logPerfCheck: (text) => ipcRenderer.invoke('perf-check-log', text),
+    finishPerfCheck: () => ipcRenderer.invoke('perf-check-done'),
+    onPerfCheckState: (callback) => {
+        const listener = (_event, state) => callback(state);
+        ipcRenderer.on('perf-check-state', listener);
+        return () => ipcRenderer.removeListener('perf-check-state', listener);
+    },
+    onPerfCheckApply: (callback) => {
+        const listener = (_event, choice) => callback(choice);
+        ipcRenderer.on('perf-check-apply', listener);
+        return () => ipcRenderer.removeListener('perf-check-apply', listener);
+    },
     separateStems: (request) => ipcRenderer.invoke('automix-htdemucs', request),
     // Whether automix is switched on. While it is, the analysis worker keeps htdemucs loaded; switching
     // it off releases it. See electron/analysis/host.cjs.
@@ -88,6 +106,13 @@ contextBridge.exposeInMainWorld('electron', {
     },
     platform: process.platform,
     isLinuxX11: process.platform === 'linux' && !process.env.WAYLAND_DISPLAY,
+    // 原生毛玻璃：Windows 的 Acrylic 背景材质要 Windows 11 22H2（build 22621）起才有，Win10 上设了也无效。
+    nativeBlurSupported: (() => {
+        if (process.platform === 'linux') return false;
+        if (process.platform !== 'win32') return true;
+        const build = Number(String(process.getSystemVersion?.() ?? '').split('.')[2]);
+        return Number.isFinite(build) && build >= 22621;
+    })(),
     getSettings: () => ipcRenderer.invoke('get-settings'),
     saveSettings: (key, value) => ipcRenderer.invoke('save-settings', key, value),
     onWallpaperModeChanged: (callback) => {
@@ -116,6 +141,22 @@ contextBridge.exposeInMainWorld('electron', {
         return () => ipcRenderer.removeListener('wallpaper-accessibility-suggested', listener);
     },
     getGpuPreferenceState: () => ipcRenderer.invoke('gpu-preference-state'),
+    // Windows（#1506，可选）：主进程自己登记的 SMTC（electron/systemMediaControls/）。
+    systemMediaControls: {
+        getStatus: () => ipcRenderer.invoke('smtc:get-status'),
+        setState: (state) => ipcRenderer.invoke('smtc:state', state),
+        setArtwork: (trackKey, artwork) => ipcRenderer.invoke('smtc:artwork', trackKey, artwork),
+        onCommand: (callback) => {
+            const listener = (_event, command) => callback(command);
+            ipcRenderer.on('smtc:command', listener);
+            return () => ipcRenderer.removeListener('smtc:command', listener);
+        },
+        onStatus: (callback) => {
+            const listener = (_event, status) => callback(status);
+            ipcRenderer.on('smtc:status', listener);
+            return () => ipcRenderer.removeListener('smtc:status', listener);
+        },
+    },
     getWallpaperDisplays: () => ipcRenderer.invoke('wallpaper-displays-get'),
     setWallpaperDisplay: (displayId) => ipcRenderer.invoke('wallpaper-display-set', displayId),
     onWallpaperDisplaysChanged: (callback) => {
@@ -124,6 +165,18 @@ contextBridge.exposeInMainWorld('electron', {
         return () => ipcRenderer.removeListener('wallpaper-displays-changed', listener);
     },
     setWallpaperHitRegions: (rects) => ipcRenderer.send('wallpaper-hit-regions', rects),
+    // Wallpaper mode: the typing window at a text field (electron/wallpaper/textInputOverlay.cjs).
+    // `close(sessionId)` always names the session, so a late answer cannot close the next field's.
+    wallpaperTextInput: {
+        open: (request) => ipcRenderer.invoke('wallpaper-text-input-open', request),
+        close: (sessionId) => ipcRenderer.invoke('wallpaper-text-input-close', sessionId),
+        reposition: (request) => ipcRenderer.send('wallpaper-text-input-reposition', request),
+        onEvent: (callback) => {
+            const listener = (_event, event) => callback(event);
+            ipcRenderer.on('wallpaper-text-input-event', listener);
+            return () => ipcRenderer.removeListener('wallpaper-text-input-event', listener);
+        },
+    },
     setPlaybackDisplaySleepBlockingActive: (active) => ipcRenderer.invoke('playback-display-sleep-set-active', active),
     getBackgroundThrottlingState: () => ipcRenderer.invoke('background-throttling-get'),
     onBackgroundThrottlingChanged: (callback) => {
@@ -132,6 +185,9 @@ contextBridge.exposeInMainWorld('electron', {
         return () => ipcRenderer.removeListener('background-throttling-changed', listener);
     },
     setAppLocale: (localeKey) => ipcRenderer.invoke('set-app-locale', localeKey),
+    // 内置汽水音源移除后的一次性说明（electron/qishuiRetiredNotice.cjs）：要不要弹；用户作答后记下，没选存档版就清掉汽水登录。
+    checkQishuiRetiredNotice: () => ipcRenderer.invoke('qishui-retired-notice-check'),
+    answerQishuiRetiredNotice: (keepSignIn) => ipcRenderer.invoke('qishui-retired-notice-answer', { keepSignIn: keepSignIn === true }),
     getCacheDirectory: () => ipcRenderer.invoke('get-cache-directory'),
     chooseCacheDirectory: () => ipcRenderer.invoke('choose-cache-directory'),
     resetCacheDirectory: () => ipcRenderer.invoke('reset-cache-directory'),
@@ -150,6 +206,7 @@ contextBridge.exposeInMainWorld('electron', {
     getAudioCache: (cacheKey) => ipcRenderer.invoke('get-audio-cache', cacheKey),
     hasAudioCache: (cacheKey) => ipcRenderer.invoke('has-audio-cache', cacheKey),
     saveAudioCache: (cacheKey, data, mimeType, limitBytes) => ipcRenderer.invoke('save-audio-cache', cacheKey, data, mimeType, limitBytes),
+    setMediaCacheLimit: (limitBytes) => ipcRenderer.invoke('set-media-cache-limit', limitBytes),
     removeAudioCache: (cacheKey, size) => ipcRenderer.invoke('remove-audio-cache', cacheKey, size),
     getAudioCacheUsage: () => ipcRenderer.invoke('get-audio-cache-usage'),
     getAudioCacheStats: () => ipcRenderer.invoke('get-audio-cache-stats'),
@@ -170,32 +227,8 @@ contextBridge.exposeInMainWorld('electron', {
     testAiConnection: (settings) => ipcRenderer.invoke('ai-test-connection', settings),
     listAiModels: (settings) => ipcRenderer.invoke('ai-list-models', settings),
     fetchLyricProxy: (url, init) => ipcRenderer.invoke('lyric-proxy-fetch', url, init),
-    getNeteasePort: () => ipcRenderer.invoke('get-netease-port'),
-    getNeteaseApiStatus: () => ipcRenderer.invoke('get-netease-api-status'),
     getLoginDiagnostics: (providerId) => ipcRenderer.invoke('get-login-diagnostics', providerId),
     runLoginSelfCheck: (providerId) => ipcRenderer.invoke('run-login-self-check', providerId),
-    // 'needed': a request needs the local service and finds it down (see startsAgainWhenNeeded).
-    restartNeteaseApi: (reason) => ipcRenderer.invoke('restart-netease-api', reason),
-    onNeteaseApiStatusChanged: (callback) => {
-        const listener = (_event, status) => callback(status);
-        ipcRenderer.on('netease-api-status-changed', listener);
-        return () => ipcRenderer.removeListener('netease-api-status-changed', listener);
-    },
-    getKugouApiStatus: () => ipcRenderer.invoke('kugou-api-status'),
-    kugouRequest: (operation, params) => ipcRenderer.invoke('kugou-api-request', operation, params),
-    qishuiRequest: (operation, params) => ipcRenderer.invoke('qishui-api-request', operation, params),
-    fnmusicRequest: (operation, params) => ipcRenderer.invoke('fnmusic-api-request', operation, params),
-    bodianRequest: (operation, params) => ipcRenderer.invoke('bodian-api-request', operation, params),
-    ytmRequest: (operation, params) => ipcRenderer.invoke('ytm-api-request', operation, params),
-    appleMusicRequest: (operation, params) => ipcRenderer.invoke('apple-music-request', operation, params),
-    spotifyRequest: (operation, params) => ipcRenderer.invoke('spotify-api-request', operation, params),
-    getQqPort: () => ipcRenderer.invoke('get-qq-port'),
-    getQqApiStatus: () => ipcRenderer.invoke('get-qq-api-status'),
-    onQqApiStatusChanged: (callback) => {
-        const listener = (_event, status) => callback(status);
-        ipcRenderer.on('qq-api-status-changed', listener);
-        return () => ipcRenderer.removeListener('qq-api-status-changed', listener);
-    },
     minimizeWindow: () => ipcRenderer.invoke('window-minimize'),
     toggleMaximizeWindow: () => ipcRenderer.invoke('window-toggle-maximize'),
     toggleFullscreenWindow: () => ipcRenderer.invoke('window-toggle-fullscreen'),
@@ -223,6 +256,12 @@ contextBridge.exposeInMainWorld('electron', {
     setKeyCaptureActive: (active) => ipcRenderer.send('key-capture-active', active === true),
     getMainWindowClickThroughEnabled: () => ipcRenderer.invoke('window-get-click-through'),
     setMainWindowClickThroughEnabled: (enabled) => ipcRenderer.invoke('window-set-click-through', enabled),
+    // 界面缩放（#1264）。webFrame 的缩放只算这一个窗口，不像 webContents.setZoomFactor 按源传给同源的遥控窗口。
+    setPageZoomFactor: (factor) => {
+        const value = Number(factor);
+        if (Number.isFinite(value) && value >= 0.25 && value <= 5) webFrame.setZoomFactor(value);
+    },
+    getPageZoomFactor: () => webFrame.getZoomFactor(),
     setMainWindowClickThroughUnlockHover: (active, viewportWidth, coordinates, side) => ipcRenderer.invoke('window-set-click-through-unlock-hover', active, viewportWidth, coordinates, side),
     getMainWindowAlwaysOnTop: () => ipcRenderer.invoke('window-get-always-on-top'),
     setMainWindowAlwaysOnTop: (enabled) => ipcRenderer.invoke('window-set-always-on-top', enabled),
@@ -244,14 +283,6 @@ contextBridge.exposeInMainWorld('electron', {
         const listener = (_event, status) => callback(status);
         ipcRenderer.on('lyric-api-status-changed', listener);
         return () => ipcRenderer.removeListener('lyric-api-status-changed', listener);
-    },
-    // 内置音源（UnblockNeteaseMusic）：登录网易云后由主进程在本地 API 里换掉网易给不出的播放地址。
-    getNeteaseUnblockStatus: () => ipcRenderer.invoke('netease-unblock-get-status'),
-    setNeteaseUnblockEnabled: (enabled) => ipcRenderer.invoke('netease-unblock-set-enabled', enabled),
-    onNeteaseUnblockStatusChanged: (callback) => {
-        const listener = (_event, status) => callback(status);
-        ipcRenderer.on('netease-unblock-status-changed', listener);
-        return () => ipcRenderer.removeListener('netease-unblock-status-changed', listener);
     },
     getDiscordPresenceStatus: () => ipcRenderer.invoke('discord-presence-get-status'),
     publishDiscordPresenceSnapshot: (snapshot) => ipcRenderer.invoke('discord-presence-publish-snapshot', snapshot),
@@ -329,6 +360,17 @@ contextBridge.exposeInMainWorld('electron', {
     appendVideoExportChunk: (sessionId, data) => ipcRenderer.invoke('video-export-append-chunk', sessionId, data),
     finishVideoExportFile: (sessionId) => ipcRenderer.invoke('video-export-finish-file', sessionId),
     abortVideoExportFile: (sessionId) => ipcRenderer.invoke('video-export-abort-file', sessionId),
+    // The transparent export through the user's full ffmpeg (electron/alphaExport/).
+    getVideoExportFfmpegStatus: (refresh) => ipcRenderer.invoke('video-export-ffmpeg-status', refresh === true),
+    chooseVideoExportFfmpeg: () => ipcRenderer.invoke('video-export-ffmpeg-choose'),
+    clearVideoExportFfmpeg: () => ipcRenderer.invoke('video-export-ffmpeg-clear'),
+    startAlphaVideoExport: (request) => ipcRenderer.invoke('video-export-alpha-start', request),
+    cancelAlphaVideoExport: () => ipcRenderer.invoke('video-export-alpha-cancel'),
+    onAlphaVideoExportProgress: (callback) => {
+        const listener = (_event, progress) => callback(progress);
+        ipcRenderer.on('video-export-alpha-progress', listener);
+        return () => ipcRenderer.removeListener('video-export-alpha-progress', listener);
+    },
     // 精确录制（慢速采集 + ffmpeg 合成）。
     getPreciseFfmpegStatus: (refresh) => ipcRenderer.invoke('precise-video-export-ffmpeg-status', refresh),
     writePreciseExportAudioTemp: (name, data) => ipcRenderer.invoke('precise-video-export-write-audio-temp', name, data),
@@ -403,11 +445,37 @@ contextBridge.exposeInMainWorld('electron', {
         getFfmpegStatus: () => ipcRenderer.invoke('folia-mods:ffmpeg-status'),
         openModsDirectory: () => ipcRenderer.invoke('folia-mods:open-directory'),
         installModFromZip: (zipPath) => ipcRenderer.invoke('folia-mods:install-zip', zipPath),
+        // Folium 2.0: install a zip the main process asks for (Settings → Sources), and the community mods switch
+        // (the main process confirms turning it on).
+        installModFromPickedZip: () => ipcRenderer.invoke('folia-mods:install-zip-picked'),
+        setCommunityMods: (enabled) => ipcRenderer.invoke('folia-mods:set-community', enabled),
         getModStorageUsage: (modId) => ipcRenderer.invoke('folia-mods:storage-usage', modId),
         clearModCache: (modId) => ipcRenderer.invoke('folia-mods:clear-cache', modId),
         getModCallStats: () => ipcRenderer.invoke('folia-mods:call-stats'),
         reportModsStartSettled: () => ipcRenderer.invoke('folia-mods:start-settled'),
         reportModsStartAlive: () => ipcRenderer.invoke('folia-mods:start-alive'),
+        // Folium 2.0: each source's state (enabled / matching / disabled) and its "clear data".
+        getSourceStates: () => ipcRenderer.invoke('folia-mods:source-states'),
+        setSourceState: (sourceId, state) => ipcRenderer.invoke('folia-mods:set-source-state', sourceId, state),
+        answerSourcesOnboarding: (choices) => ipcRenderer.invoke('folia-mods:answer-sources-onboarding', choices),
+        describeSourceData: (sourceId) => ipcRenderer.invoke('folia-mods:source-data', sourceId),
+        getSourceStorageUsage: (sourceId) => ipcRenderer.invoke('folia-mods:source-usage', sourceId),
+        clearSourceData: (sourceId) => ipcRenderer.invoke('folia-mods:clear-source-data', sourceId),
+        confirmModOverride: (modId) => ipcRenderer.invoke('folia-mods:confirm-override', modId),
+        assignSourceClaim: (shortId, modId) => ipcRenderer.invoke('folia-mods:assign-source-claim', shortId, modId),
+        reportSourcesRegistered: (modId, registered, clientUrl) => ipcRenderer.invoke('folia-mods:sources-registered', modId, registered, clientUrl),
+        // Folium 2.1: uninstall (to the trash), loading mods past an expired `folia` range, and the mod market.
+        uninstallMod: (modId) => ipcRenderer.invoke('folia-mods:uninstall', modId),
+        allowExpiredModRange: (modIds) => ipcRenderer.invoke('folia-mods:allow-expired-range', modIds),
+        revokeExpiredModRange: (modId) => ipcRenderer.invoke('folia-mods:revoke-expired-range', modId),
+        getMarketCatalog: (options) => ipcRenderer.invoke('folia-mods:market-catalog', options),
+        getMarketReadme: (url) => ipcRenderer.invoke('folia-mods:market-readme', url),
+        installFromMarket: (modId) => ipcRenderer.invoke('folia-mods:market-install', modId),
+        onMarketProgress: (callback) => {
+            const listener = (_event, progress) => callback(progress);
+            ipcRenderer.on('folia-mods:market-progress', listener);
+            return () => ipcRenderer.removeListener('folia-mods:market-progress', listener);
+        },
         onModsStateChanged: (callback) => {
             const listener = (_event, mods) => callback(mods);
             ipcRenderer.on('folia-mods:state-changed', listener);
@@ -432,6 +500,22 @@ contextBridge.exposeInMainWorld('electron', {
             const listener = (_event, change) => callback(change);
             ipcRenderer.on('folia-mods:secret-changed', listener);
             return () => ipcRenderer.removeListener('folia-mods:secret-changed', listener);
+        },
+        onSourceStatesChanged: (callback) => {
+            const listener = (_event, payload) => callback(payload);
+            ipcRenderer.on('folia-mods:source-states-changed', listener);
+            return () => ipcRenderer.removeListener('folia-mods:source-states-changed', listener);
+        },
+        // The community mods switch changed (in any window): the others show it without a restart.
+        onCommunityModsChanged: (callback) => {
+            const listener = (_event, payload) => callback(payload);
+            ipcRenderer.on('folia-mods:community-changed', listener);
+            return () => ipcRenderer.removeListener('folia-mods:community-changed', listener);
+        },
+        onSourcesStopping: (callback) => {
+            const listener = (_event, payload) => callback(payload);
+            ipcRenderer.on('folia-mods:sources-stopping', listener);
+            return () => ipcRenderer.removeListener('folia-mods:sources-stopping', listener);
         },
     },
     hifi: {

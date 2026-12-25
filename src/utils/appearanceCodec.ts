@@ -14,6 +14,7 @@ import {
     type CladdaghTuning,
     type DualTheme,
     type MonetTuning,
+    type NomandBackgroundTuning,
     type Theme,
 } from '../types';
 import { normalizeRandomVisualizerModes } from './randomVisualizerModes';
@@ -64,12 +65,14 @@ const compressClassic = (t: any): any => ({
     bfm: t.breathingFloatMultiplier,
     ull: t.useLegacyLayout,
     cws: t.wordSpacing,
+    hw: (t as { handwriting?: boolean }).handwriting,
 });
 const decompressClassic = (o: any): any => ({
     enableWordRotation: o.ewr !== undefined ? o.ewr : true,
     breathingFloatMultiplier: o.bfm !== undefined ? o.bfm : 1,
     useLegacyLayout: o.ull,
     wordSpacing: o.cws,
+    handwriting: (o as { hw?: unknown }).hw === true,
 });
 
 const compressCadenza = (t: any): any => ({
@@ -78,6 +81,7 @@ const compressCadenza = (t: any): any => ({
     ma: t.motionAmount,
     gi: t.glowIntensity,
     bi: t.beamIntensity,
+    hw: (t as { handwriting?: boolean }).handwriting,
 });
 const decompressCadenza = (o: any): any => ({
     fontScale: o.cfs !== undefined ? o.cfs : 1.12,
@@ -85,6 +89,7 @@ const decompressCadenza = (o: any): any => ({
     motionAmount: o.ma !== undefined ? o.ma : 1,
     glowIntensity: o.gi !== undefined ? o.gi : 1,
     beamIntensity: o.bi !== undefined ? o.bi : 0,
+    handwriting: (o as { hw?: unknown }).hw === true,
 });
 
 const compressPartita = (t: any): any => ({
@@ -92,12 +97,14 @@ const compressPartita = (t: any): any => ({
     usl: t.useSemanticLayout,
     smi: t.staggerMin,
     sma: t.staggerMax,
+    hw: (t as { handwriting?: boolean }).handwriting,
 });
 const decompressPartita = (o: any): any => ({
     showGuideLines: o.sgl !== undefined ? o.sgl : true,
     useSemanticLayout: o.usl !== undefined ? o.usl : true,
     staggerMin: o.smi !== undefined ? o.smi : 20,
     staggerMax: o.sma !== undefined ? o.sma : 100,
+    handwriting: (o as { hw?: unknown }).hw === true,
 });
 
 const compressFume = (t: any): any => ({
@@ -109,6 +116,7 @@ const compressFume = (t: any): any => ({
     csp: t.cameraSpeed,
     gi: t.glowIntensity,
     hs: t.heroScale,
+    hw: (t as { handwriting?: boolean }).handwriting,
 });
 const decompressFume = (o: any): any => ({
     hidePrintSymbols: o.hps !== undefined ? o.hps : false,
@@ -119,6 +127,7 @@ const decompressFume = (o: any): any => ({
     cameraSpeed: o.csp !== undefined ? o.csp : 1,
     glowIntensity: o.gi !== undefined ? o.gi : 1,
     heroScale: o.hs !== undefined ? o.hs : 1,
+    handwriting: (o as { hw?: unknown }).hw === true,
 });
 
 const compressCladdagh = (tuning: unknown) => {
@@ -261,6 +270,26 @@ const decompressMonetBackground = (o: any): any => ({
     backgroundStreaksEnabled: o.mbse !== undefined ? o.mbse : DEFAULT_MONET_BACKGROUND_TUNING.backgroundStreaksEnabled,
 });
 
+/** The Nomand ASCII effect's fields under their short keys; absent fields stay absent. */
+interface CompressedNomandAscii {
+    as?: number;
+    am?: number;
+    aoc?: boolean;
+    ai?: boolean;
+}
+const compressNomandAscii = (t: Partial<NomandBackgroundTuning>): CompressedNomandAscii => ({
+    ...(t.asciiScale !== undefined ? { as: t.asciiScale } : {}),
+    ...(t.asciiMotion !== undefined ? { am: t.asciiMotion } : {}),
+    ...(t.asciiOriginalColors !== undefined ? { aoc: t.asciiOriginalColors } : {}),
+    ...(t.asciiInverted !== undefined ? { ai: t.asciiInverted } : {}),
+});
+const decompressNomandAscii = (o: CompressedNomandAscii): Partial<NomandBackgroundTuning> => ({
+    ...(o.as !== undefined ? { asciiScale: o.as } : {}),
+    ...(o.am !== undefined ? { asciiMotion: o.am } : {}),
+    ...(o.aoc !== undefined ? { asciiOriginalColors: o.aoc } : {}),
+    ...(o.ai !== undefined ? { asciiInverted: o.ai } : {}),
+});
+
 const compressNomandBackground = (t: any): any => ({
     is: t.imageSource,
     ...(t.effect !== undefined ? { e: t.effect } : {}),
@@ -283,6 +312,7 @@ const compressNomandBackground = (t: any): any => ({
     ...(t.lensDistortionSpread !== undefined ? { lds: t.lensDistortionSpread } : {}),
     ...(t.lensDistortionBulge !== undefined ? { ldb: t.lensDistortionBulge } : {}),
     ...(t.lensDistortionDispersion !== undefined ? { ldd: t.lensDistortionDispersion } : {}),
+    ...compressNomandAscii(t as Partial<NomandBackgroundTuning>),
     oe: t.overlayEnabled,
     oo: t.overlayOpacity,
 });
@@ -310,6 +340,7 @@ const decompressNomandBackground = (o: any): any => ({
     ...(o.lds !== undefined ? { lensDistortionSpread: o.lds } : {}),
     ...(o.ldb !== undefined ? { lensDistortionBulge: o.ldb } : {}),
     ...(o.ldd !== undefined ? { lensDistortionDispersion: o.ldd } : {}),
+    ...decompressNomandAscii(o as CompressedNomandAscii),
     overlayEnabled: o.oe !== undefined ? o.oe : DEFAULT_NOMAND_BACKGROUND_TUNING.overlayEnabled,
     overlayOpacity: o.oo !== undefined ? o.oo : DEFAULT_NOMAND_BACKGROUND_TUNING.overlayOpacity,
 });

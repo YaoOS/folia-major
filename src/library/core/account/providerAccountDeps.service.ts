@@ -1,5 +1,5 @@
 import { omni } from '../../../services/onlineMusic/omni';
-import { dropLoginRequestLimits } from '../../../services/onlineMusic/login/loginRequestLimit';
+import { dropLoginRequestLimits } from '@folia/folium-source-kit';
 import { useOnlineProviderAccountStore } from '../../../stores/useOnlineProviderAccountStore';
 import { formatBuildProvenance } from '../../../utils/buildProvenance';
 import type {
@@ -49,6 +49,7 @@ export const accountStorePort: LibraryAccountStorePort = {
     listProviders: () => omni.getProviderSummaries(),
     getProviderLabel: providerId => omni.getProviderLabel(providerId),
     getStoredActiveProviderId: () => useOnlineProviderAccountStore.getState().activeProviderId,
+    getChosenProviderId: () => useOnlineProviderAccountStore.getState().chosenProviderId,
     setActiveProviderId: providerId => useOnlineProviderAccountStore.getState().setActiveProviderId(providerId),
     invalidateActiveRequests: () => omni.invalidateActiveRequests(),
     subscribe: listener => {
@@ -72,9 +73,10 @@ export const readProviderAccount: LibraryProviderAccountPort['refresh'] = async 
     return outcome === 'read' || outcome === 'not read';
 };
 
-/** 提交表单式登录（FormLogin 渲染的字段）：转 omni.submitLoginForm，失败抛 OnlineProviderError。 */
-export const submitProviderLoginForm: LibraryProviderAccountPort['submitLoginForm'] = async (providerId, values) => {
-    await omni.submitLoginForm(providerId, values);
+/** 提交表单式登录（FormLogin 渲染的字段）：转 omni 的 submitLoginForm，某一种方式的表单转 submitLoginMethodForm；失败抛 OnlineProviderError。 */
+export const submitProviderLoginForm: LibraryProviderAccountPort['submitLoginForm'] = async (providerId, values, methodId) => {
+    if (methodId === undefined) await omni.submitLoginForm(providerId, values);
+    else await omni.submitLoginMethodForm(providerId, methodId, values);
 };
 
 /** window 定时器（调用时才读 window，模块加载不依赖浏览器环境）。 */

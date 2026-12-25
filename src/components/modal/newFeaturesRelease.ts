@@ -1,4 +1,4 @@
-import { AppWindow, Clapperboard, Palette, Shapes, Sparkles } from 'lucide-react';
+import { FolderCog, LifeBuoy, PanelsLeftBottom, Puzzle, Sparkles, Terminal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 // src/components/modal/newFeaturesRelease.ts
@@ -18,13 +18,14 @@ type NewFeaturesRelease = {
 
 // Defines the current release's cards; their localized text lives under i18nKey in every locale.
 export const NEW_FEATURES_RELEASE: NewFeaturesRelease = {
-    i18nKey: 'releaseNotes.v0_7_28',
-    majorUpdate: { codename: 'Mimiambol' },
+    i18nKey: 'releaseNotes.v0_8_4',
+    majorUpdate: { codename: 'Fresco', servicePack: 1 },
     features: [
-        { id: 'scenes', icon: Clapperboard },
-        { id: 'newLook', icon: Shapes },
-        { id: 'windowControls', icon: AppWindow },
-        { id: 'styleOptions', icon: Palette },
+        { id: 'communitySources', icon: Puzzle },
+        { id: 'lyricFallback', icon: LifeBuoy },
+        { id: 'localLibrary', icon: FolderCog },
+        { id: 'tune', icon: Terminal },
+        { id: 'bravaisHome', icon: PanelsLeftBottom },
         { id: 'moreDetails', icon: Sparkles },
     ],
 };

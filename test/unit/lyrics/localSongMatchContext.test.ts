@@ -1,3 +1,4 @@
+// @builtin-sources
 import { describe, expect, it } from 'vitest';
 import type { LocalSong } from '@/types';
 import { buildLocalSongLyricMatchContext, shouldRefreshLocalSongLyricsFromMetadata, shouldRunLocalSongAutomaticMatch } from '@/utils/lyrics/localSongMatchContext';
@@ -19,7 +20,7 @@ const song = (patch: Partial<LocalSong> = {}): LocalSong => ({
 });
 
 describe('localSongMatchContext', () => {
-    it.each(['netease', 'qq', 'kugou', 'qishui'] as const)('retains the selected %s identity for automatic and legacy lyric matching', source => {
+    it.each(['netease', 'qq', 'kugou'] as const)('retains the selected %s identity for automatic and legacy lyric matching', source => {
         const selected = song({
             noAutoMatch: true,
             onlineMetadata: { source, songId: 'selected-id', artists: [], matchMode: 'manual', matchedAt: 1 },

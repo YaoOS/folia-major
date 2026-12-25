@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -7,12 +8,14 @@ import {
     CREDENTIAL_KEYS,
     CREDENTIAL_OBJECT_FACTORIES,
     CREDENTIAL_OBJECTS,
+    CREDENTIAL_PAGE_STORE_CALLS,
     CREDENTIAL_STORAGE_KEY_CALLS,
     CREDENTIAL_WRITE_CALLS,
     CREDENTIAL_WRITERS,
 } from '../../../dev/dedicatus/credentialWriters.mjs';
 import plugin from '../../../dev/dedicatus/eslint/plugin.mjs';
 import { codeForMessage, toFindings } from '../../../dev/dedicatus/eslint/run.mjs';
+import { platformWordPattern, readSourcePlatforms } from '../../../dev/dedicatus/eslint/sourcePlatforms.mjs';
 
 // test/unit/dedicatus/eslintRules.test.ts
 // Dedicatus 的 ESLint 部分：规则 id 和消息换成代码（不依赖 ESLint，单测任务里照常跑）；
@@ -75,6 +78,30 @@ describe('dedicatus credential writers registry', () => {
     });
 });
 
+describe('D124 platform ids and names from sources/*/mod.json', () => {
+    it('reads the mod id, the source ids and every name, without the generic last word', () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'd124-'));
+        try {
+            mkdirSync(path.join(root, 'sources/radioStar'), { recursive: true });
+            mkdirSync(path.join(root, 'sources/_shared'), { recursive: true });
+            writeFileSync(path.join(root, 'sources/radioStar/mod.json'), JSON.stringify({
+                id: 'radio-star', name: '星河音乐', sources: [{ id: 'radioStar', name: { 'zh-CN': '星河音乐', en: 'Radio Star Music' } }, { id: 'rs', name: { en: 'RS Music' } }],
+            }));
+            expect(readSourcePlatforms(root)).toEqual({ ids: ['radio-star', 'radioStar', 'rs'], names: ['RS Music', 'Radio Star', '星河'] });
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it('matches an id or a name as a word of its own, in any case, and in camelCase', () => {
+        const pattern = new RegExp(platformWordPattern({ ids: ['radio-star', 'radioStar', 'rs'], names: ['RS Music', 'Radio Star', '星河'] }));
+        for (const text of ['radioStar', 'RADIOSTAR_LIMIT', 'radiostarLogin', 'the rs source', 'Radio  Star', '打开星河']) expect(pattern.test(text), text).toBe(true);
+        for (const text of ['radioStarter', 'users', 'first', 'radio', 'star']) expect(pattern.test(text), text).toBe(false);
+        // esquery 的 /…/ 里不能有斜杠
+        expect(pattern.source).not.toContain('/');
+    });
+});
+
 describeWithLintRuntime('dedicatus eslint rules', async () => {
     const eslintEntry = createRequire(RUNTIME).resolve('eslint');
     // eslint 只装在隔离环境里，根目录的 tsc 解析不到它的类型：这里只描述用到的那一点。
@@ -127,11 +154,12 @@ describeWithLintRuntime('dedicatus eslint rules', async () => {
         objects: CREDENTIAL_OBJECTS,
         objectFactories: CREDENTIAL_OBJECT_FACTORIES,
         storageKeyCalls: CREDENTIAL_STORAGE_KEY_CALLS,
+        pageStoreCalls: CREDENTIAL_PAGE_STORE_CALLS,
         writers: CREDENTIAL_WRITERS,
     }];
     const inRepo = (file: string) => path.join(process.cwd(), file);
-    const transport = inRepo('src/services/onlineMusic/kugou/kugouTransport.ts');
-    const bridge = inRepo('electron/kugou/kugouApiBridge.cjs');
+    const transport = inRepo('sources/kugou/core/kugouTransport.ts');
+    const bridge = inRepo('sources/kugou/main/kugouApiBridge.cjs');
     tester.run('dedicatus/credential-write-sites', plugin.rules['credential-write-sites'], {
         valid: [
             {
@@ -160,8 +188,14 @@ describeWithLintRuntime('dedicatus eslint rules', async () => {
             },
             // 会话对象的名字只在登记的文件里认：别处叫 cookies 的变量和登录会话无关
             { filename: inRepo('src/utils/cookieParse.ts'), options: credentialOptions, code: 'const parse = (k, v) => { const cookies = {}; cookies[k] = v; cookies.token = v; return cookies; };' },
+            // 音源模组的页面存储里不算凭据的键（设备 id），和别的对象的 set（Map）
+            {
+                filename: inRepo('sources/demo/client/demoTransport.ts'),
+                options: credentialOptions,
+                code: "const f = (folium, id) => { folium.sources.pageStore('demo').set('device_id', id); new Map().set('token', 1); };",
+            },
             // 不算凭据的键（匿名会话、设备 id）哪里都能写
-            { filename: inRepo('src/services/onlineMusic/netease/netease.ts'), options: credentialOptions, code: "const f = () => writeProviderSessionValue('netease', 'anonymous_cookie', c);" },
+            { filename: inRepo('sources/netease/core/netease.ts'), options: credentialOptions, code: "const f = () => writeProviderSessionValue('netease', 'anonymous_cookie', c);" },
         ],
         invalid: [
             {
@@ -261,6 +295,17 @@ describeWithLintRuntime('dedicatus eslint rules', async () => {
                 options: credentialOptions,
                 code: "const keep = (key, value) => writeProviderSessionValue('qq', key, value);",
                 errors: [{ messageId: 'unregistered' }],
+            },
+            {
+                // Folium 2.0 S5：音源模组 client 的同步页面存储，直接链着写、存进变量再写，键在运行时才知道
+                filename: inRepo('sources/demo/client/demoTransport.ts'),
+                options: credentialOptions,
+                code: [
+                    "const everyAnswer = (folium, r) => folium.sources.pageStore('demo').set('token', r.token);",
+                    "const keep = (folium, r) => { const store = folium.sources.pageStore('demo'); store.set('cookie', r.cookie); };",
+                    "const anyKey = (folium, key, value) => folium.sources.pageStore('demo').set(key, value);",
+                ].join('\n'),
+                errors: Array.from({ length: 3 }, () => ({ messageId: 'unregistered' })),
             },
         ],
     });

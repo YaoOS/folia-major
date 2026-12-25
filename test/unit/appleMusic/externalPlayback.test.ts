@@ -22,6 +22,7 @@ const omniMock = vi.hoisted(() => ({
     })),
     isExternalPlaybackStatusForSong: vi.fn((_song: unknown, _status: ProviderExternalPlaybackStatus) => true),
     adoptExternalPlayback: vi.fn((_song: unknown) => {}),
+    playsOnSurface: vi.fn(() => false),
 }));
 
 vi.mock('@/services/onlineMusic/omni', () => ({ omni: omniMock }));
@@ -238,7 +239,7 @@ describe('external playback route', () => {
         unsubscribe();
     });
 
-    it('hands the player its own single repeat on a start and when the loop mode or FM changes', async () => {
+    it('hands the player its own single repeat on a start and when the loop mode changes, Personal FM included', async () => {
         useAudioSettingsStore.setState({ loopMode: 'one' });
         await engine.beginExternalPlayback(song, 0);
         engine.announceExternalPlayback();
@@ -250,7 +251,7 @@ describe('external playback route', () => {
         expect(omniMock.setExternalPlaybackRepeatOne.mock.calls).toEqual([[song, false]]);
         useAudioSettingsStore.setState({ loopMode: 'one' });
         usePlaybackStore.setState({ isFmMode: true });
-        expect(omniMock.setExternalPlaybackRepeatOne.mock.calls).toEqual([[song, false], [song, true], [song, false]]);
+        expect(omniMock.setExternalPlaybackRepeatOne.mock.calls).toEqual([[song, false], [song, true]]);
     });
 
     it('takes a one-answer stop at the start after the end, under its own single repeat, as going round', async () => {
@@ -387,7 +388,7 @@ describe('external playback route', () => {
         expect(omniMock.setExternalPlaybackRepeatOne.mock.calls).toEqual([[song, false]]);
     });
 
-    it('moves on at the end under single loop in Personal FM', async () => {
+    it('plays the track again at the end under single loop in Personal FM too', async () => {
         useAudioSettingsStore.setState({ loopMode: 'one' });
         usePlaybackStore.setState({ isFmMode: true });
         const events: string[] = [];
@@ -396,8 +397,9 @@ describe('external playback route', () => {
         engine.announceExternalPlayback();
         omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ isPlaying: false, positionMs: 200000, ended: true }));
         await vi.advanceTimersByTimeAsync(500);
-        expect(events.filter(type => type === 'ended')).toHaveLength(1);
-        expect(omniMock.playSongExternally).toHaveBeenCalledTimes(1);
+        expect(events).not.toContain('ended');
+        expect(omniMock.playSongExternally).toHaveBeenCalledTimes(2);
+        expect(omniMock.playSongExternally).toHaveBeenLastCalledWith(song, 0);
         unsubscribe();
     });
 
@@ -425,6 +427,72 @@ describe('external playback route', () => {
         await vi.advanceTimersByTimeAsync(500);
         expect(events).not.toContain('ended');
         expect(events).toContain('foreign-track');
+        unsubscribe();
+    });
+
+    it('takes a player going on to a track of its own seconds before the end for the end of the track', async () => {
+        const events: string[] = [];
+        const unsubscribe = engine.subscribeExternalPlayback(event => events.push(event.type));
+        await engine.beginExternalPlayback(song, 0);
+        engine.announceExternalPlayback();
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ positionMs: 191000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        omniMock.isExternalPlaybackStatusForSong.mockReturnValue(false);
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ mediaId: 'next-of-its-own', positionMs: 500, durationMs: 180000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(events.filter(type => type === 'ended')).toHaveLength(1);
+        expect(events).not.toContain('foreign-track');
+        expect(omniMock.pauseExternalPlayback).toHaveBeenCalledTimes(1);
+        expect(usePlaybackStore.getState().duration).toBe(200);
+        unsubscribe();
+    });
+
+    it('still pauses a track changed in the player near the end after the listener paused it', async () => {
+        const events: string[] = [];
+        const unsubscribe = engine.subscribeExternalPlayback(event => events.push(event.type));
+        await engine.beginExternalPlayback(song, 0);
+        engine.announceExternalPlayback();
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ isPlaying: false, positionMs: 195000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        omniMock.isExternalPlaybackStatusForSong.mockReturnValue(false);
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ mediaId: 'picked-in-the-player', positionMs: 0, durationMs: 180000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(events).not.toContain('ended');
+        expect(events).toContain('foreign-track');
+        unsubscribe();
+    });
+
+    it('still pauses a short track the player left in its middle', async () => {
+        const events: string[] = [];
+        const unsubscribe = engine.subscribeExternalPlayback(event => events.push(event.type));
+        await engine.beginExternalPlayback({ ...song, durationMs: 12000 }, 0);
+        engine.announceExternalPlayback();
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ positionMs: 4000, durationMs: 12000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        omniMock.isExternalPlaybackStatusForSong.mockReturnValue(false);
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ mediaId: 'picked-in-the-player', positionMs: 0, durationMs: 180000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(events).not.toContain('ended');
+        expect(events).toContain('foreign-track');
+        unsubscribe();
+    });
+
+    it('starts the track again under single loop when the player goes on to a track of its own at the end', async () => {
+        useAudioSettingsStore.setState({ loopMode: 'one' });
+        const events: string[] = [];
+        const unsubscribe = engine.subscribeExternalPlayback(event => events.push(event.type));
+        await engine.beginExternalPlayback(song, 0);
+        engine.announceExternalPlayback();
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ positionMs: 199000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        omniMock.playSongExternally.mockClear();
+        omniMock.isExternalPlaybackStatusForSong.mockReturnValue(false);
+        omniMock.getExternalPlaybackStatus.mockResolvedValue(status({ mediaId: 'next-of-its-own', positionMs: 0, durationMs: 180000 }));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(omniMock.playSongExternally).toHaveBeenCalledWith(song, 0);
+        expect(events).not.toContain('ended');
+        expect(events).not.toContain('foreign-track');
         unsubscribe();
     });
 

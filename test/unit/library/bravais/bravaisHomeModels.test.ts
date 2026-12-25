@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryDirectoryNode } from '@/library/core/directory/directory.contract';
-import type { LibraryHomeCard } from '@/library/core/home/homeModel.contract';
+import type { LibraryHomeCard, LibraryHomeGroupView } from '@/library/core/home/homeModel.contract';
 import { getWallSlot } from '@/components/wall/wallSlots';
 import {
     createHomeItemCache,
     cycleHomeSeamTab,
     cycleHomeTab,
     projectDirectoryRows,
-    projectHomeSeamTabs,
+    projectHomeSeamGroups,
     projectHomeShortcuts,
     projectHomeWallItems,
     resolveHomeWallMode,
@@ -15,7 +15,9 @@ import {
     toHomeEntry,
 } from '@/library/suites/bravais/bravaisHomeProjection';
 import { resolveBravaisHomeKey } from '@/library/suites/bravais/bravaisHomeKeys';
-import { resolveSeamTarget } from '@/library/suites/bravais/bravaisSeamTarget';
+import { resolveSeamAxis, resolveSeamTarget, resolveVariantWidth } from '@/library/suites/bravais/bravaisSeamTarget';
+import { splitWidePageActions } from '@/library/suites/bravais/BravaisSeamHomeWide';
+import type { BravaisHomeSeam, BravaisHomeTool } from '@/library/suites/bravais/bravaisHomeModels';
 import { resolveEscapeStep, type BravaisKeyInput } from '@/library/suites/bravais/bravaisKeyboardModel';
 import {
     planWallWave,
@@ -54,6 +56,22 @@ describe('resolveHomeWallMode', () => {
         expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'manage-hidden-only', batch: false, query: 'jazz' }))
             .toEqual({ mode: 'finite', filterKey: 'playlist|hidden-only|jazz' });
         expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'browse', batch: false, query: '   ' }))
+            .toEqual({ mode: 'infinite', filterKey: 'playlist' });
+    });
+
+    it('gives browse and manage a finite collage too while the home wall is finite only', () => {
+        expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'browse', batch: false, query: '', finiteOnly: true }))
+            .toEqual({ mode: 'finite', filterKey: 'playlist' });
+        expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'manage', batch: false, query: '', finiteOnly: true }))
+            .toEqual({ mode: 'finite', filterKey: 'playlist|manage' });
+        // 过滤、批量、只看隐藏照旧（本来就是有限拼贴，过滤身份不变）。
+        expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'browse', batch: false, query: 'jazz', finiteOnly: true }))
+            .toEqual({ mode: 'finite', filterKey: 'playlist|browse|filter|jazz' });
+        expect(resolveHomeWallMode({ section: 'folders', visibilityMode: 'browse', batch: true, query: '', finiteOnly: true }))
+            .toEqual({ mode: 'finite', filterKey: 'folders|batch|' });
+        expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'manage-hidden-only', batch: false, query: '', finiteOnly: true }))
+            .toEqual({ mode: 'finite', filterKey: 'playlist|hidden-only' });
+        expect(resolveHomeWallMode({ section: 'playlist', visibilityMode: 'browse', batch: false, query: '', finiteOnly: false }))
             .toEqual({ mode: 'infinite', filterKey: 'playlist' });
     });
 
@@ -277,19 +295,28 @@ describe('select-all and tabs', () => {
     ] as const;
     const extra = (id: string, active = false) => ({ id, label: id.toUpperCase(), active });
 
-    it('projects contributed pages after native tabs and lets an open page take the selection', () => {
-        expect(projectHomeSeamTabs(nativeTabs, 'local')).toEqual([
-            { key: 'playlist', label: 'Playlists', active: false, disabled: false },
-            { key: 'radio', label: 'Radio', active: false, disabled: true },
+    // 缝里的一级页签是首页两级页签的组；在线组和别的组一样只是一个页签（名字是当前音源的名字）。
+    const nativeGroups: LibraryHomeGroupView[] = [
+        { key: 'folia', label: 'Folia', active: false, tabs: [], target: 'folia' },
+        { key: 'online', label: 'Source A', active: false, tabs: [], target: 'radio' },
+        { key: 'local', label: 'Local', active: true, tabs: [], target: 'local' },
+        { key: 'navidrome', label: 'Navidrome', active: false, tabs: [], target: null, disabledReason: 'off' },
+    ];
+
+    it('projects groups as the first-level tabs, contributed pages after them, and lets an open page take the selection', () => {
+        expect(projectHomeSeamGroups(nativeGroups)).toEqual([
+            { key: 'folia', label: 'Folia', active: false, disabled: false },
+            { key: 'online', label: 'Source A', active: false, disabled: false },
             { key: 'local', label: 'Local', active: true, disabled: false },
+            { key: 'navidrome', label: 'Navidrome', active: false, disabled: true, title: 'off' },
         ]);
-        const closed = projectHomeSeamTabs(nativeTabs, 'local', [extra('mod:a'), extra('mod:b')]);
+        const closed = projectHomeSeamGroups(nativeGroups, [extra('mod:a'), extra('mod:b')]);
         expect(closed.filter(tab => tab.active).map(tab => tab.key)).toEqual(['local']);
-        expect(closed.slice(3)).toEqual([
+        expect(closed.slice(4)).toEqual([
             { key: 'mod:a', label: 'MOD:A', active: false, disabled: false },
             { key: 'mod:b', label: 'MOD:B', active: false, disabled: false },
         ]);
-        const open = projectHomeSeamTabs(nativeTabs, 'local', [extra('mod:a'), extra('mod:b', true)]);
+        const open = projectHomeSeamGroups(nativeGroups, [extra('mod:a'), extra('mod:b', true)]);
         expect(open.filter(tab => tab.active).map(tab => tab.key)).toEqual(['mod:b']);
     });
 
@@ -378,12 +405,55 @@ describe('planWallWave', () => {
 describe('home seam target', () => {
     it('widens the narrow home seam into the search box, folded excepted, and opens the directory panel', () => {
         const base = { surface: 'home' as const, level: 'full' as const, viewportWidth: 1440 };
-        expect(resolveSeamTarget(base)).toEqual({ width: 120, variant: 'home' });
+        expect(resolveSeamTarget(base)).toEqual({ width: 272, variant: 'home-wide' });
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1060 })).toEqual({ width: 120, variant: 'home' });
         expect(resolveSeamTarget({ ...base, searchOpen: true })).toEqual({ width: 300, variant: 'search' });
         expect(resolveSeamTarget({ ...base, level: 'spine', searchOpen: true })).toEqual({ width: 300, variant: 'search' });
         expect(resolveSeamTarget({ ...base, level: 'hidden', searchOpen: true })).toEqual({ width: 0, variant: 'none' });
         expect(resolveSeamTarget({ ...base, panelOpen: true, searchOpen: true })).toEqual({ width: 420, variant: 'panel' });
         expect(resolveSeamTarget({ ...base, surface: 'collection', searchOpen: true })).toEqual({ width: 300, variant: 'full' });
+    });
+
+    it('uses the wide home seam (spine + contents page) from a 1100px viewport, vertical seams only', () => {
+        const base = { surface: 'home' as const, level: 'full' as const };
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1099 })).toEqual({ width: 120, variant: 'home' });
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1100 })).toEqual({ width: 272, variant: 'home-wide' });
+        // 书脊、折叠、横向的缝、集合层都没有宽版。
+        expect(resolveSeamTarget({ ...base, level: 'spine', viewportWidth: 1440 })).toEqual({ width: 64, variant: 'home-spine' });
+        expect(resolveSeamTarget({ ...base, level: 'hidden', viewportWidth: 1440 })).toEqual({ width: 0, variant: 'none' });
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1440, horizontal: true })).toEqual({ width: 72, variant: 'home' });
+        expect(resolveSeamTarget({ surface: 'collection', level: 'full', viewportWidth: 1440 })).toEqual({ width: 300, variant: 'full' });
+        // 过滤框的临时展开在首页仍是首页那一套（宽版）。
+        expect(resolveSeamTarget({ ...base, level: 'spine', filterOpen: true, viewportWidth: 1440 })).toEqual({ width: 272, variant: 'home-wide' });
+        expect(resolveVariantWidth('home-wide', 1440)).toBe(272);
+        expect(resolveSeamAxis('home-wide', false)).toBe('x');
+    });
+
+    it('keeps the narrow home seam at every width when the wide home strip setting is off', () => {
+        const base = { surface: 'home' as const, level: 'full' as const, homeWide: false };
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1440 })).toEqual({ width: 120, variant: 'home' });
+        expect(resolveSeamTarget({ ...base, viewportWidth: 1060 })).toEqual({ width: 120, variant: 'home' });
+        expect(resolveSeamTarget({ ...base, level: 'spine', filterOpen: true, viewportWidth: 1440 })).toEqual({ width: 120, variant: 'home' });
+        // 只管首页窄缝那一级：书脊、搜索框、面板照旧。
+        expect(resolveSeamTarget({ ...base, level: 'spine', viewportWidth: 1440 })).toEqual({ width: 64, variant: 'home-spine' });
+        expect(resolveSeamTarget({ ...base, searchOpen: true, viewportWidth: 1440 })).toEqual({ width: 300, variant: 'search' });
+        expect(resolveSeamTarget({ ...base, panelOpen: true, viewportWidth: 1440 })).toEqual({ width: 420, variant: 'panel' });
+        expect(resolveSeamTarget({ ...base, homeWide: true, viewportWidth: 1440 })).toEqual({ width: 272, variant: 'home-wide' });
+    });
+
+    it('puts filter and finite wall first in the wide page tools, four more rows, the rest in the menu', () => {
+        const tool = (id: BravaisHomeTool['id']): BravaisHomeTool => ({ id, label: id, run: () => undefined });
+        const item = (id: string, priority?: number) => ({ id, label: id, run: () => undefined, priority });
+        const home = {
+            tools: [tool('search'), tool('filter'), tool('finite-wall'), tool('directory'), tool('manage-hidden'), tool('settings'), tool('queue'), tool('player')],
+            menu: [item('import-folder', 2), item('refresh', 3), item('import-playlist', 4), item('no-priority')],
+            menuLabel: 'more',
+            pageToolsLabel: 'page',
+        } as unknown as BravaisHomeSeam;
+        const { promoted, remaining } = splitWidePageActions(home);
+        expect(promoted.map(action => action.id)).toEqual(['filter', 'finite-wall', 'directory', 'import-folder', 'refresh', 'import-playlist']);
+        expect(remaining.tools.map(entry => entry.id)).toEqual(['search', 'settings', 'queue', 'manage-hidden', 'player']);
+        expect(remaining.menu?.map(entry => entry.id)).toEqual(['no-priority']);
     });
 
     it('opens the search box with a slash', () => {

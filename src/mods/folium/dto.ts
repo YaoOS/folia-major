@@ -205,11 +205,13 @@ export const resolveFoliumSongRef = (ref: unknown): SongResult | null => (
 
 export const toFoliumSong = (song: SongResult | null | undefined): FoliumSong | null => {
     if (!song) return null;
+    const album = song.album as (typeof song.album) | null | undefined;
     return {
         id: song.id === undefined || song.id === null ? null : String(song.id),
         title: song.name ?? '',
         artist: (song.artists ?? []).map((artist) => artist?.name).filter(Boolean).join(' / '),
-        album: song.album?.name ?? null,
+        album: album?.name ?? null,
+        coverUrl: album?.coverUrl ?? null,
         source: describeSource(song),
         ref: refFor(song),
     };
@@ -352,10 +354,16 @@ const CHORUS_EFFECTS = new Set(['bars', 'circles', 'beams']);
  * left in place keeps its original host Line; a new or edited one is rebuilt
  * from its DTO fields, each checked on the way in. Render hints are never
  * taken from the mod: the host recomputes them from the rebuilt timing, and a
- * word split that no longer joins back to the text is dropped.
+ * word split that no longer joins back to the text is dropped. A rebuilt
+ * chorus line keeps where its chorus came from (Line.chorusOrigin, which mods
+ * do not see) from the original chorus line that started at the same time;
+ * one with no such line counts as guessed.
  */
 export const fromFoliumLines = (original: readonly Line[], originalDtos: readonly FoliumLine[], next: readonly FoliumLine[]): Line[] => {
     const indexByDto = new Map(originalDtos.map((dto, index) => [dto, index] as const));
+    const chorusOriginByStart = new Map(original
+        .filter((line) => line.isChorus && line.chorusOrigin)
+        .map((line) => [line.startTime, line.chorusOrigin] as const));
     const lines: Line[] = [];
     next.forEach((dto) => {
         const index = indexByDto.get(dto);
@@ -388,6 +396,10 @@ export const fromFoliumLines = (original: readonly Line[], originalDtos: readonl
             ...optionalNumber('blockIndex', dto.blockIndex),
             ...optionalBoolean('isChorus', dto.isChorus),
             ...(CHORUS_EFFECTS.has(dto.chorusEffect as string) ? { chorusEffect: dto.chorusEffect } : {}),
+            // A chorus line the mod moved or marked itself is not one the lyric data vouches for: guessed.
+            ...(dto.isChorus === true
+                ? { chorusOrigin: chorusOriginByStart.get(dto.startTime) ?? 'text' }
+                : {}),
             ...(backgroundVocals ? { backgroundVocals } : {}),
             ...(wordSegments ? { wordSegments } : {}),
         };

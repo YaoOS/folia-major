@@ -11,8 +11,16 @@ const readyState = {
     isReleaseNotesOpen: false,
     hasChosenPlaybackEntryView: false,
     needsLibrarySuitePrompt: false,
+    needsSourcesPrompt: false,
     isPlaybackEntryViewPromptOpen: false,
     isPonderOnboardingOpen: false,
+    needsLocalFolderAccessPrompt: false,
+    isLocalFolderAccessPromptOpen: false,
+    isLocalFolderAccessPending: false,
+    needsQishuiRetiredPrompt: false,
+    isQishuiRetiredPromptOpen: false,
+    needsExternalSourcesPrompt: false,
+    isExternalSourcesPromptOpen: false,
 };
 
 describe('startup experience gate', () => {
@@ -77,5 +85,53 @@ describe('startup experience gate', () => {
         // 问过就不再问；开着时等它关。
         expect(resolveStartupExperienceStep({ ...answered, needsLibrarySuitePrompt: false })).toBeNull();
         expect(resolveStartupExperienceStep({ ...answered, isPlaybackEntryViewPromptOpen: true })).toBeNull();
+    });
+
+    // Folium 2.0 S8：全新安装欠「你用哪些平台听歌」那一页，不看版本；答过（主进程记成 done）就不欠了。
+    it('opens the prompt for a fresh profile that owes the sources page, whatever the release', () => {
+        const owed = { ...readyState, needsSourcesPrompt: true };
+        expect(resolveStartupExperienceStep(owed)).toBe('release-notes');
+        expect(resolveStartupExperienceStep({ ...owed, hasSeenReleaseNotes: true })).toBe('playback-entry-view');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, hasChosenPlaybackEntryView: true })).toBe('playback-entry-view');
+        const answered = { ...owed, hasSeenReleaseNotes: true, hasChosenPlaybackEntryView: true, hasSeenPonder: true, hasFinishedThisRelease: true };
+        expect(resolveStartupExperienceStep(answered)).toBe('playback-entry-view');
+        expect(resolveStartupExperienceStep({ ...answered, isPlaybackEntryViewPromptOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...answered, needsSourcesPrompt: false })).toBeNull();
+    });
+    it('ends with the local folder access page, after everything else and outside the release', () => {
+        const owed = { ...readyState, needsLocalFolderAccessPrompt: true };
+        expect(resolveStartupExperienceStep(owed)).toBe('release-notes');
+        expect(resolveStartupExperienceStep({ ...owed, hasSeenReleaseNotes: true, hasChosenPlaybackEntryView: true })).toBe('ponder');
+        expect(resolveStartupExperienceStep({
+            ...owed, hasSeenReleaseNotes: true, hasChosenPlaybackEntryView: true, hasSeenPonder: true,
+        })).toBe('local-folder-access');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false })).toBe('local-folder-access');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, isPonderOnboardingOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, isLocalFolderAccessPromptOpen: true })).toBeNull();
+    });
+    it('shows the Qishui removal notice last, after the local folder page and outside the release', () => {
+        const owed = { ...readyState, needsQishuiRetiredPrompt: true };
+        expect(resolveStartupExperienceStep(owed)).toBe('release-notes');
+        expect(resolveStartupExperienceStep({
+            ...owed, hasSeenReleaseNotes: true, hasChosenPlaybackEntryView: true, hasSeenPonder: true,
+        })).toBe('qishui-retired');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false })).toBe('qishui-retired');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, needsLocalFolderAccessPrompt: true })).toBe('local-folder-access');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, isLocalFolderAccessPromptOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, isQishuiRetiredPromptOpen: true })).toBeNull();
+        // The folder check has not answered yet: its page may still come first, so the notice waits for it.
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: false, isLocalFolderAccessPending: true })).toBeNull();
+    });
+    it('shows the notice for a source Folia no longer ships after everything else, the Qishui notice included', () => {
+        const owed = { ...readyState, isCurrentRelease: false, needsExternalSourcesPrompt: true };
+        expect(resolveStartupExperienceStep(owed)).toBe('external-sources');
+        expect(resolveStartupExperienceStep({ ...owed, isCurrentRelease: true })).toBe('release-notes');
+        expect(resolveStartupExperienceStep({ ...owed, needsSourcesPrompt: true })).toBe('playback-entry-view');
+        expect(resolveStartupExperienceStep({ ...owed, needsLocalFolderAccessPrompt: true })).toBe('local-folder-access');
+        expect(resolveStartupExperienceStep({ ...owed, needsQishuiRetiredPrompt: true })).toBe('qishui-retired');
+        expect(resolveStartupExperienceStep({ ...owed, isQishuiRetiredPromptOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...owed, isPlaybackEntryViewPromptOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...owed, isExternalSourcesPromptOpen: true })).toBeNull();
+        expect(resolveStartupExperienceStep({ ...owed, isLocalFolderAccessPending: true })).toBeNull();
     });
 });

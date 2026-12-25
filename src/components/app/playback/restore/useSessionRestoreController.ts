@@ -2,7 +2,10 @@ import { useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { getFromCache, getLocalSongs } from '../../../../services/db';
 import { getLocalLibraryCatalogSnapshot } from '../../../../services/localLibraryEntityRepository';
-import { buildLocalQueue } from '../../../../services/playbackAdapters';
+import { buildLocalPlaybackSong } from '../../../../services/playbackAdapters';
+import { withLocalAlbumCovers } from '../../../../library/core/collection/cover/localAlbumCovers.service';
+import { localCollectionCovers } from '../../../../library/core/collection/cover/localCollectionCovers.service';
+import { getLocalLibraryIndex } from '../../../../utils/localLibraryIndex';
 import { prefetchNearbySongs } from '../../../../services/prefetchService';
 import { reportYieldedQueue, wholeQueueWritesSoFar } from '../../../../services/wholeQueueWrites';
 import type { ThemeCacheSongKey } from '../../../../services/themeCache';
@@ -15,6 +18,9 @@ import { setPlayQueue, usePlaybackStore } from '../../../../stores/usePlaybackSt
 import { askedSongKeyRef, keepSongsOfProvidersStanding, makeSongCurrent, providerDropsSoFar, startRestore } from '../currentSong';
 import { useAudioSettingsStore } from '../../../../stores/useAudioSettingsStore';
 import { isRestoredSongPlayable } from '../playableSong';
+import { isSongSourceMissing } from '../../../../services/onlineMusic/songAvailability';
+import { builtinSourcesSettled } from '../../../../services/onlineMusic/sourceReadiness';
+import { omni } from '../../../../services/onlineMusic/omni';
 import { releaseUnclaimedHifiTrack } from '../../../../services/hifi/hifiPlayback';
 
 // src/components/app/playback/restore/useSessionRestoreController.ts
@@ -33,7 +39,7 @@ type UseSessionRestoreControllerParams = {
     persistLastPlaybackCache: (song: SongResult | null, queue: SongResult[]) => Promise<void>;
     clearPersistedStagePlaybackCache: () => Promise<void>;
     loadLocalSongs: () => Promise<void>;
-    loadLocalPlaylists: () => Promise<void>;
+    loadFoliaPlaylists: () => Promise<void>;
     canRestoreSession?: boolean;
     /**
      * The autoplay intent the audio bridge spends when a source lands. Restore normally leaves it
@@ -52,7 +58,7 @@ export function useSessionRestoreController({
     persistLastPlaybackCache,
     clearPersistedStagePlaybackCache,
     loadLocalSongs,
-    loadLocalPlaylists,
+    loadFoliaPlaylists,
     canRestoreSession = true,
     shouldAutoPlayRef,
 }: UseSessionRestoreControllerParams) {
@@ -72,8 +78,8 @@ export function useSessionRestoreController({
 
         hasLoadedLocalLibraryRef.current = true;
         void loadLocalSongs();
-        void loadLocalPlaylists();
-    }, [loadLocalPlaylists, loadLocalSongs]);
+        void loadFoliaPlaylists();
+    }, [loadFoliaPlaylists, loadLocalSongs]);
 
     useEffect(() => {
         if (!canRestoreSession) {
@@ -101,6 +107,9 @@ export function useSessionRestoreController({
             const providerDropsAtStart = providerDropsSoFar();
             const signedOut = (song: SongResult) => keepSongsOfProvidersStanding([song], providerDropsAtStart).length === 0;
             try {
+                // The built-in platforms first: a song of one that registers late would otherwise count as one
+                // that cannot be played, and be left out of what is restored.
+                await builtinSourcesSettled();
                 let lastSong = await getFromCache<SongResult>('last_song');
                 let lastQueue = await getFromCache<SongResult[]>('last_queue');
 
@@ -116,9 +125,17 @@ export function useSessionRestoreController({
                     return;
                 }
 
-                // Leave unsupported sessions cached for a build that registers their provider.
-                if (!isRestoredSongPlayable(lastSong)) return;
-                lastQueue = lastQueue?.filter(song => isRestoredSongPlayable(song)) ?? null;
+                // The remembered song's own platform may be missing now (not registered, turned off): the session
+                // is restored all the same - the song current and paused, shown as one that cannot be played, and
+                // the queue around it - so that the next save does not write the queue over with a shorter one.
+                // Its audio is not fetched; it plays once its platform is back (Folium 2.0 plan §2 item 3, §12 item 2).
+                const lastSongSourceMissing = isSongSourceMissing(lastSong);
+                // Leave other unsupported sessions cached for a build that can play them.
+                if (!isRestoredSongPlayable(lastSong) && !lastSongSourceMissing) return;
+                // A song whose platform is missing now (not registered, turned off) stays in the queue, shown as
+                // one that cannot be played, and plays again once its platform is back: it is not taken out, so
+                // the next save of the queue does not lose it. A song its platform is there and cannot play is.
+                lastQueue = lastQueue?.filter(song => isRestoredSongPlayable(song) || isSongSourceMissing(song)) ?? null;
 
                 const containsLocalSnapshot = [lastSong, ...(lastQueue || [])].some(song => (
                     Boolean((song as any).isLocal)
@@ -126,17 +143,23 @@ export function useSessionRestoreController({
                     || Boolean((song as any).localData?.id)
                 ));
                 if (containsLocalSnapshot) {
-                    const [localSongs, catalog] = await Promise.all([
+                    // The custom album covers are read first: the songs without a cover of their own are built with
+                    // the one their album lends them (#1507) at once, not with the automatic one and then again.
+                    const [localSongs, snapshot] = await Promise.all([
                         getLocalSongs(),
                         getLocalLibraryCatalogSnapshot(),
+                        localCollectionCovers.hydrate(),
                     ]);
+                    const catalog = withLocalAlbumCovers(snapshot, localSongs);
                     const songsById = new Map(localSongs.map(song => [song.id, song]));
+                    // Indexed once for the whole queue (see start/localSongRebuild.ts), not once per song.
+                    const catalogIndex = getLocalLibraryIndex(catalog.entities, catalog.assignments);
                     const rebuild = (cached: SongResult): SongResult | null => {
                         const songId = (cached as any).localRef?.songId || (cached as any).localData?.id;
                         if (!songId) return cached;
                         const localSong = songsById.get(songId);
                         if (!localSong) return null;
-                        return buildLocalQueue([localSong], undefined, catalog)[0] || null;
+                        return buildLocalPlaybackSong(localSong, catalog, catalogIndex);
                     };
                     lastSong = rebuild(lastSong);
                     lastQueue = (lastQueue || []).map(rebuild).filter((song): song is SongResult => Boolean(song));
@@ -170,6 +193,44 @@ export function useSessionRestoreController({
                     setPlayQueue(rememberedQueue);
                 }
 
+                const sourceRestoreOptions = {
+                    audioQuality,
+                    userId,
+                    blobUrlRef,
+                    currentOnlineAudioUrlFetchedAtRef,
+                    setLyrics,
+                    restoreCachedThemeForSong,
+                    persistLastPlaybackCache,
+                    queue: lastQueue || [lastSong],
+                    stillWanted,
+                    queueWritesAtStart: writesAtStart,
+                };
+
+                if (lastSongSourceMissing) {
+                    console.info(`[Session] The last song's platform is not there; it is restored paused, without its audio: ${lastSong.name}`);
+                    // The theme kept for the song is shown meanwhile. Once its platform registers - and the song is
+                    // still the one current, asked for by nothing since - its source is restored as any remembered
+                    // song's is (address, lyrics, theme), still paused: a press of play then plays it whole.
+                    void restoreCachedThemeForSong(lastSong, { allowLastUsedFallback: true }).catch((error: unknown) => (
+                        console.warn('[Session] Failed to restore the theme of a song whose platform is missing', error)
+                    ));
+                    const songKey = getPlaybackSongKey(lastSong);
+                    const remembered = lastSong;
+                    const stopWaiting = omni.subscribeProviders(() => {
+                        if (!stillWanted() || askedSongKeyRef.current !== songKey) {
+                            stopWaiting();
+                            return;
+                        }
+                        if (isSongSourceMissing(remembered)) return;
+                        stopWaiting();
+                        console.info(`[Session] The last song's platform is back; restoring its source: ${remembered.name}`);
+                        void restorePlaybackSourceForSong(remembered, sourceRestoreOptions).catch((error: unknown) => (
+                            console.warn('[Session] Failed to restore the source of the last song once its platform was back', error)
+                        ));
+                    });
+                    return;
+                }
+
                 // Read at restore time rather than subscribed: this effect runs once, and the
                 // switch only ever has to answer for this one launch.
                 const autoPlayOnLaunch = useAudioSettingsStore.getState().autoPlayOnLaunch;
@@ -183,18 +244,7 @@ export function useSessionRestoreController({
                 let outcome: RestorePlaybackSourceOutcome = 'failed';
                 handedToSourceRestore = true;
                 try {
-                    outcome = await restorePlaybackSourceForSong(lastSong, {
-                        audioQuality,
-                        userId,
-                        blobUrlRef,
-                        currentOnlineAudioUrlFetchedAtRef,
-                        setLyrics,
-                        restoreCachedThemeForSong,
-                        persistLastPlaybackCache,
-                        queue: lastQueue || [lastSong],
-                        stillWanted,
-                        queueWritesAtStart: writesAtStart,
-                    });
+                    outcome = await restorePlaybackSourceForSong(lastSong, sourceRestoreOptions);
                 } catch (error) {
                     console.warn('Failed to restore audio/lyrics for last session', error);
                 }

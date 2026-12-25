@@ -1,9 +1,11 @@
 import { defineCommand } from '../commandFactories';
+import { openPerfCheck } from '../../perfCheck/openPerfCheck';
 import { backgroundPickerSurface, visualizerPickerSurface } from '../surfaces/pickerSurface';
 import { Camera, LayoutGrid, Wallpaper } from 'lucide-react';
 import type { CommandPaletteCommand } from '../types';
 import { createBackgroundCommand, createToggleCommand, createVisualizerCommand } from '../commandFactories';
 import { lyricSegmentationCommand } from './lyricSegmentationCommand';
+import { NOMAND_EFFECT_COMMANDS } from './nomandEffectCommands';
 import { VISUALIZER_REGISTRY } from '../../visualizer/registry';
 import { VISUALIZER_BACKGROUND_REGISTRY } from '../../visualizer/backgrounds/registry';
 import { isMachiCameraBarOpen, toggleMachiCameraBar } from '../../visualizer/machi/cameraBar';
@@ -68,7 +70,6 @@ export const visualizerCommands: CommandPaletteCommand[] = [
         description: 'Browse lyric animation modes and click one to switch',
         keywords: ['visualizer picker', 'pick visualizer', 'browse visualizers', '可视化选择器', '选择可视化', '歌词动画选择'],
         icon: LayoutGrid,
-        capsuleAction: true,
         requiresInput: true,
         surface: visualizerPickerSurface,
         placeholder: context => context.shared.t('commandPalette.pickerFilterPlaceholder', 'Type to filter, then click or press Enter'),
@@ -124,7 +125,7 @@ export const visualizerCommands: CommandPaletteCommand[] = [
         execute: (_input, context) => {
             const { t } = context.shared;
             const behind = context.visualizer.cycleNebbiaBehind();
-            context.shared.setStatusMsg({ type: 'success', text: `${t('options.nebbiaBehind', 'Outside the window')}: ${t(`options.nebbiaBehind_${behind}`, behind)}` });
+            context.shared.setStatusMsg({ type: 'success', text: `${t('options.nebbiaBehind', 'Outside the window')}: ${t(`options.nebbiaBehind_${behind}`, behind)}`, channel: 'setting:nebbia_tuning:behind' });
             return true;
         },
     }),
@@ -139,7 +140,7 @@ export const visualizerCommands: CommandPaletteCommand[] = [
         execute: (_input, context) => {
             const { t } = context.shared;
             const glass = context.visualizer.cycleNebbiaGlass();
-            context.shared.setStatusMsg({ type: 'success', text: `${t('options.nebbiaGlass', 'Front glass')}: ${t(`options.nebbiaGlass_${glass}`, glass)}` });
+            context.shared.setStatusMsg({ type: 'success', text: `${t('options.nebbiaGlass', 'Front glass')}: ${t(`options.nebbiaGlass_${glass}`, glass)}`, channel: 'setting:nebbia_tuning:glass' });
             return true;
         },
     }),
@@ -165,6 +166,15 @@ export const visualizerCommands: CommandPaletteCommand[] = [
         ['lyric freeze', 'freeze fix', 'linux', 'glow', 'fd leak', 'stepped glow', '歌词卡死', '动画卡死', '画面定格', '发光半径分档', '发光', 'faguangbanjing', 'fgbj'],
         context => context.visualizer.toggleGlowBlurQuantize(),
     ),
+    defineCommand({
+        id: 'perf-check-run',
+        group: 'visualizer',
+        title: 'Run the performance check',
+        description: 'Measure the frame rate of a lyric style with the analysis running, and try the frame-rate cap, canvas resolution and anti-aliasing',
+        keywords: ['performance check', 'benchmark', 'fps', 'frame rate', 'lag', 'stutter', '性能检测', '跑分', '帧率', '卡顿', '测试性能'],
+        platform: ['electron'],
+        execute: () => openPerfCheck(),
+    }),
     createToggleCommand('visualizer-toggle-random-per-song', 'visualizer', 'Random visualizer for every song', 'Toggle a random lyric animation mode whenever the song changes', ['random visualizer', 'random animation', 'per song', '随机歌词动画', '每首歌随机动画'], context => context.visualizer.toggleRandomVisualizerModePerSong()),
     {
         id: 'background-monet-full-overlay',
@@ -190,9 +200,10 @@ export const visualizerCommands: CommandPaletteCommand[] = [
             return true;
         },
     },
-    // Monet has no plain switch command (the two above pick a layout); Latent's variants follow its own.
+    // Monet has no plain switch command (the two above pick a layout); Latent's and Nomand's variants follow their own.
     ...VISUALIZER_BACKGROUND_REGISTRY.flatMap(({ mode, command }) => [
         ...(command ? [createBackgroundCommand(mode, command.title, command.description, command.keywords)] : []),
         ...(mode === 'latent' ? LATENT_VARIANT_COMMANDS : []),
+        ...(mode === 'nomand' ? NOMAND_EFFECT_COMMANDS : []),
     ]),
 ];

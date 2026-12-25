@@ -1,29 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { OnlineProviderError } from '../../../types/onlineMusic';
-import type { OnlineProviderId } from '../../../types/onlineMusic';
+import type { OnlineProviderId, ProviderLoginForm } from '../../../types/onlineMusic';
 import type { LibraryLoginCompletion } from '../../../library/core/account/account.contract';
 import { omni } from '../../../services/onlineMusic/omni';
 import { Button } from '../../modal/settings/kit/Button';
 import { TextField } from '../../modal/settings/kit/TextField';
 
 // src/components/login/window/FormLogin.tsx
-// 通用表单式登录：按 provider 声明的 ProviderLoginForm（omni.getLoginForm）渲染字段，
+// 通用表单式登录：按 provider 声明的 ProviderLoginForm（omni.getLoginForm，或者选中的那一种登录方式自带的 `form`）渲染字段，
 // 提交走账户 controller 的完整链路（submitFormLogin：provider 提交 → 读账号 → activate-after-login → 报完成）。
 // 提交是异步的：提交期间用户换了平台/关了窗，组件卸载，晚到的回调不再执行（mounted 检查）。
 // 错误按 OnlineProviderError.code 走 i18n（form.errorKeys），provider 的中文错误信息只进日志。
 export const FormLogin: React.FC<{
     providerId: OnlineProviderId;
+    /** 选中的那一种登录方式自带的表单；不给就是平台的（omni.getLoginForm）。 */
+    form?: ProviderLoginForm;
     onSubmitForm: (values: Record<string, string>) => Promise<LibraryLoginCompletion>;
-}> = ({ providerId, onSubmitForm }) => {
+}> = ({ providerId, form: methodForm, onSubmitForm }) => {
     const { t } = useTranslation();
-    const form = omni.getLoginForm(providerId);
+    const form = methodForm ?? omni.getLoginForm(providerId);
     const [values, setValues] = useState<Record<string, string>>({});
     const [busy, setBusy] = useState(false);
     const [errorKey, setErrorKey] = useState<string | null>(null);
     // 提交是异步的：提交期间换了平台、关了窗，组件卸载，晚到的回调不再执行（否则会关掉别人的窗口）。
     const mounted = useRef(true);
-    useEffect(() => () => { mounted.current = false; }, []);
+    // 挂上时置回 true：开发版的 StrictMode 会先卸一次再挂，只在卸载时置 false 的话会永远是 false，按钮卡在提交中。
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     if (!form) return null;
 

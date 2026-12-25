@@ -1,4 +1,6 @@
+// @builtin-sources
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as AutoMatchModule from '@/utils/lyrics/autoMatchBestLyric';
 
 const cachedAudioMock = vi.hoisted(() => vi.fn());
 const songCacheMock = vi.hoisted(() => vi.fn());
@@ -30,6 +32,8 @@ vi.mock('@/services/onlineMusic/omni', () => ({
         getAlternateArtistName: otherArtistNameMock,
         resolveAudioQuality: (_providerId: string, preference: string) => preference,
         isPreviewAudioSource: () => false,
+        // Every source here is enabled (Folium 2.0 §5.3: a source used only for matching does not play).
+        isSourceSwitchedOn: () => true,
         prefersOwnWordByWordLyrics: prefersOwnWordByWordMock,
     },
 }));
@@ -46,7 +50,8 @@ vi.mock('@/stores/useLyricSettingsStore', () => ({
     },
 }));
 
-vi.mock('@/utils/lyrics/autoMatchBestLyric', () => ({
+vi.mock('@/utils/lyrics/autoMatchBestLyric', async (importOriginal) => ({
+    ...(await importOriginal<typeof AutoMatchModule>()),
     autoMatchBestLyric: autoMatchMock,
 }));
 
@@ -390,6 +395,22 @@ describe('online QQ lyric candidate plumbing', () => {
         loadLyricsStateMock.mockResolvedValue(null);
     });
 
+    // With the best-lyric search on, the lyrics are fetched for the search anyway: an entry saved before chorus origins
+    // (#1333) is not fetched a second time ahead of the audio.
+    it('asks the source for the lyrics once when the cached entry predates chorus origins', async () => {
+        const stale = {
+            lines: [{ startTime: 0, endTime: 1, fullText: 'line', words: [], isChorus: true, chorusEffect: 'bars' as const }],
+            isWordByWord: false,
+        };
+        songCacheMock.mockResolvedValue(stale);
+        lyricsMock.mockResolvedValue({ lyrics: null, isPureMusic: false });
+        autoMatchMock.mockResolvedValue(null);
+
+        await loadOnlineSongLyrics(song, null, null, { isCurrent: () => true, onLyrics: vi.fn(), onDone: vi.fn() });
+
+        expect(lyricsMock).toHaveBeenCalledOnce();
+    });
+
     it.each(['match', 'save'])('reports an automatic lyric %s failure separately from finishing audio preparation', async failure => {
         const lyrics = { lines: [{ startTime: 0, endTime: 1, fullText: 'line', words: [] }], isWordByWord: false };
         lyricsMock.mockResolvedValue({ lyrics, isPureMusic: false });
@@ -449,6 +470,22 @@ describe('online QQ lyric candidate plumbing', () => {
         expect(saveLyricsStateMock).not.toHaveBeenCalled();
     });
 
+    // An original's lyrics taken on a cover's timing alone never stand in for the song's own answer: its lyrics, or its
+    // platform's pure-music verdict.
+    it.each([
+        ['lyrics to show', { lyrics: { lines: [{ startTime: 0, endTime: 1, fullText: 'line', words: [] }], isWordByWord: false }, isPureMusic: false }, true],
+        ['a pure-music verdict', { lyrics: null, isPureMusic: true }, true],
+        ['nothing', { lyrics: null, isPureMusic: false }, false],
+    ])('tells auto-match whether the song\'s platform gave %s', async (_case, own, songHasLyrics) => {
+        const ytmSong: SongResult = { ...song, sourceRef: { kind: 'online', providerId: 'ytm', mediaId: 'online-song' } };
+        lyricsMock.mockResolvedValue(own);
+        autoMatchMock.mockResolvedValue(null);
+
+        await loadOnlineSongLyrics(ytmSong, null, null, { isCurrent: () => true, onLyrics: vi.fn(), onDone: vi.fn() });
+
+        expect(autoMatchMock).toHaveBeenCalledWith('Song', '', 1000, expect.objectContaining({ songHasLyrics }));
+    });
+
     it('lets auto-match ask the song\'s provider for the artist\'s other name', async () => {
         const ytmSong: SongResult = { ...song, sourceRef: { kind: 'online', providerId: 'ytm', mediaId: 'online-song' } };
         lyricsMock.mockResolvedValue({ lyrics: null, isPureMusic: false });
@@ -462,6 +499,19 @@ describe('online QQ lyric candidate plumbing', () => {
         expect(otherArtistNameMock).not.toHaveBeenCalled();
         expect(await options.alternateArtist()).toBe('Oasis');
         expect(otherArtistNameMock).toHaveBeenCalledExactlyOnceWith(ytmSong);
+    });
+
+    // Only local and Navidrome songs search again without the album: an online song's album is its platform's own,
+    // and searching again could hold the song's start by up to one search timeout per source.
+    it('does not ask auto-match to search again without the album', async () => {
+        const ytmSong: SongResult = { ...song, sourceRef: { kind: 'online', providerId: 'ytm', mediaId: 'online-song' } };
+        lyricsMock.mockResolvedValue({ lyrics: null, isPureMusic: false });
+        autoMatchMock.mockResolvedValue(null);
+
+        await loadOnlineSongLyrics(ytmSong, null, null, { isCurrent: () => true, onLyrics: vi.fn(), onDone: vi.fn() });
+
+        expect(autoMatchMock).toHaveBeenCalledOnce();
+        expect(autoMatchMock.mock.calls[0][3].retryWithoutAlbum).not.toBe(true);
     });
 
     it('reports done before the auto-match search finishes, so audio never waits on it', async () => {

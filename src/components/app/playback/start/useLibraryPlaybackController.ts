@@ -5,7 +5,9 @@ import { LyricParserFactory } from '../../../../utils/lyrics/LyricParserFactory'
 import { getFromCacheWithMigration, getLocalSong, getLocalSongs, removeFromCache, saveLocalSong, saveToCache } from '../../../../services/db';
 import { getCachedCoverUrl, loadCachedOrFetchCover } from '../../../../services/coverCache';
 import { ensureLocalSongCoverAsset } from '../../../../services/localMusicService';
-import { addSongsToLocalPlaylist, buildCanonicalLocalSongIdIndex, createLocalPlaylist, getLocalPlaylists, setLocalSongFavorite } from '../../../../services/localPlaylistService';
+import { createFoliaPlaylistFromPickedSongs, toggleFoliaSongFavorite, toggleLocalSongFavorite } from '../../../../services/foliaPlaylist/foliaPlaylistService';
+import { likesGoToFolia } from '../../../../utils/foliaHeart';
+import { buildCanonicalLocalSongIdIndex } from '../../../../services/foliaPlaylist/localSongDuplicates';
 import { applyLocalLibraryEntityDisplay, buildLocalQueue, buildNavidromeQueue, buildUnifiedLocalSong, buildUnifiedNavidromeSong, resolveLocalSongMetadata } from '../../../../services/playbackAdapters';
 import { getPrefetchedData, prefetchNearbySongs } from '../../../../services/prefetchService';
 import { retireBlobUrl } from '../../../../services/playbackBlobUrls';
@@ -17,43 +19,59 @@ import {
     isSamePlaybackSong,
     isStagePlaybackSong,
     getPlaybackSongKey,
-    hasMixedPlaybackSources,
     replacePlaybackSongInQueue,
     replacePlaybackSongWhereQueued,
     resolveNavidromePlaybackCarrier,
     getPlaybackSourceRef,
 } from '../../../../utils/appPlaybackGuards';
 import { hydrateNavidromeLyricPayload, resolvePreferredNavidromeLyrics } from '../../../../utils/appNavidromeLyrics';
-import { migrateLyricDataRenderHints } from '../../../../utils/lyrics/renderHints';
+import { readCachedPlaybackLyrics } from '../../../../services/onlineMusic/cachedPlaybackLyrics';
 import { migrateMatchedLyricsCarrierRenderHints } from '../../../../utils/lyrics/storageMigration';
-import { autoMatchBestLyric } from '../../../../utils/lyrics/autoMatchBestLyric';
+import { autoMatchBestLyric, hasOwnLyricAnswer } from '../../../../utils/lyrics/autoMatchBestLyric';
+import { canOpenLyricMatchFor, hasLyricMatchWindowFor } from './lyricMatchAvailability';
 import { getPlatformLyricSource } from '../../../../utils/lyrics/lyricSources';
 import { resolveExplicitFileTimedLyricFormat } from '../../../../utils/lyrics/formatDetection';
 import { applyUploadedLocalLyrics } from '../../../../utils/lyrics/localLyricsUpload';
 import { omni } from '../../../../services/onlineMusic/omni';
+import { navidromeSongHasServerLyrics } from './navidromeBestLyricMatch';
+import { matchNavidromeSongLyricsOnPlay, navidromeSongMayAutoMatch, readNavidromeSongOwnLyrics } from './navidromeLyricMatch';
+import { createLocalSongRebuilder } from './localSongRebuild';
+import { refreshShownLocalSong } from './refreshShownLocalSong';
+import { useLocalAlbumCoverSync } from '../useLocalAlbumCoverSync';
+import { withLocalAlbumCovers } from '../../../../library/core/collection/cover/localAlbumCovers.service';
+import { onlineMutationFailureText } from '../../../../services/onlineMusic/failure/onlineMutationFailure';
 import { getProviderSongMetadata } from '../../../../services/onlineMusic/songMetadata';
 import { getSongResourceCacheKey } from '../../../../services/onlineMusic/resourceKeys';
-import { getSongCacheWithLegacyMigration } from '../../../../services/onlineMusic/resourceCache';
 import { getProviderCacheKey } from '../../../../services/onlineMusic/providerStorage';
 import { getNavidromeConfig, navidromeApi } from '../../../../services/navidromeService';
 import { notifyPlaybackFailed, untransformedLyrics } from '../../../../services/hostExtensionHooks';
 import { lyricsBeforeRules } from '../../../../utils/lyrics/lyricLineRules';
 import { wholeQueueWritesSoFar } from '../../../../services/wholeQueueWrites';
 import { PlayerState } from '../../../../types';
-import type { LyricData, LocalPlaylist, LocalSong, OnlineLyricsState, QueueAddBehavior, SongResult, StatusMessage } from '../../../../types';
+import type { LyricData, LocalSong, OnlineLyricsState, QueueAddBehavior, SongResult, StatusMessage } from '../../../../types';
 import type { AudioQualityPreference, MediaId, ProviderCollection } from '../../../../types/onlineMusic';
 import type { PlaybackSnapshot, PlaybackNavigationOptions } from '../../../../types/appPlayback';
 import { getNavidromeMatchCacheKey, type NavidromeMatchData, type NavidromeSong } from '../../../../types/navidrome';
 import { applyQueueAddBehavior } from '../../../../utils/queueAddBehavior';
 import { loadOnlineLyricsState, resolveOnlineLyrics, saveOnlineLyricsState, getOnlineLyricsStateCacheKey } from '../../../../utils/onlineLyricsState';
-import { hasLocalSongCover } from '../../../../utils/localSongCover';
 import { isSameLocalSongRecord } from '../../../../utils/localSongRecordEquality';
 import { getLocalCoverAssetUrl } from '../../../../services/localCoverAssetUrl';
-import { applyMatchedMetadata } from '../../../../services/localLibraryCatalogService';
+import { patchLocalSongLyricMatch } from '../../../../services/localLibraryCatalogService';
+import {
+    LOCAL_LYRIC_SEARCH_STOP_EVENT,
+    LOCAL_MUSIC_UPDATED_EVENT,
+    LOCAL_SONGS_PATCHED_EVENT,
+    type LocalSongsPatchedDetail,
+} from '../../../../services/localMusicEvents';
+import {
+    applyStoredLyricSearchMisses,
+    forgetLocalSongLyricSearchMisses,
+    noteLocalSongLyricSearchCleared,
+} from '../../../../services/localLyricSearchStop';
 import { setLocalSongPureMusicMark } from '../../../../services/localSongMatchSelectionService';
-import { buildLocalSongLyricMatchContext, shouldRefreshLocalSongLyricsFromMetadata, shouldRunLocalSongAutomaticMatch } from '../../../../utils/lyrics/localSongMatchContext';
+import { buildLocalSongLyricMatchContext } from '../../../../utils/lyrics/localSongMatchContext';
 import { getLocalLibraryCatalogSnapshot } from '../../../../services/localLibraryEntityRepository';
-import { setStatusMessage as setStatusMsg } from '../../../../stores/useStatusMessageStore';
+import { setStatusMessage as setStatusMsg, beginStatusLoading, cancelStatusLoading, sayStatusResult } from '../../../../stores/useStatusMessageStore';
 import { useLyricSettingsStore } from '../../../../stores/useLyricSettingsStore';
 import { setActiveLocalLyricsSource, setAudioSrc, setCachedCoverUrl, setCurrentLineIndex, setCurrentSong, setPlayerState, setPlayQueue, startLoadingToPlay } from '../../../../stores/usePlaybackStore';
 import { askedSongKeyRef, askForSong, keepSongsOfProvidersStanding, playsDroppedSoFar, providerDropsSoFar, replaceShownSong, showSong, startPlay } from '../currentSong';
@@ -64,6 +82,8 @@ import { useStableActionSurface } from '../../../../hooks/useStableCallbacks';
 import { useTranslation } from 'react-i18next';
 import { usePlaybackStore } from '../../../../stores/usePlaybackStore';
 import { useAudioSettingsStore } from '../../../../stores/useAudioSettingsStore';
+import { useFoliaPlaylistsStore } from '../../../../stores/useFoliaPlaylistsStore';
+import { foliaLocalSongKey } from '../../../../utils/foliaPlaylistEntries';
 import { useLibraryStore } from '../../../../stores/useLibraryStore';
 import { setIsPanelOpen } from '../../../../stores/useAppViewStore';
 import { currentTime } from '../../../../stores/motionSignals';
@@ -94,6 +114,17 @@ const shouldReportShiftedLyricFile = (localSong: LocalSong, lyricsSource: string
     if (!issues.includes('translation-shifted-to-end-time')) return false;
     reportedLyricFileIssueSongIds.add(localSong.id);
     return true;
+};
+
+// What a song's start ends with: in the place of the card of the song before, and of its own loader, whose strokes
+// morph into it.
+const sayPlaybackResult = (message: StatusMessage) => {
+    sayStatusResult({ ...message, channel: 'playback-load' });
+};
+
+// The result of a best-lyrics match asked for by hand takes its loader's place.
+const sayBestLyricResult = (message: StatusMessage) => {
+    sayStatusResult({ ...message, channel: 'best-lyric-match' });
 };
 
 // The presses on a Navidrome song's star, by the song's id. (An online song's go through omni.)
@@ -224,20 +255,32 @@ export function useLibraryPlaybackController({
     const setStarredNavidromeSongIds = useLibraryStore(state => state.setStarredNavidromeSongIds);
 
     const [localSongs, setLocalSongs] = useState<LocalSong[]>([]);
-    const [localPlaylists, setLocalPlaylists] = useState<LocalPlaylist[]>([]);
+    // The records held now, for a listener that changes one field of them in place (below).
+    const localSongsInMemoryRef = useRef<LocalSong[]>(localSongs);
+    localSongsInMemoryRef.current = localSongs;
+    useLocalAlbumCoverSync(localSongs);
+    // 本地页签里的歌单就是 Folia 聚合歌单（旧的本地歌单已并进去）；数据在 useFoliaPlaylistsStore，改完会自己重读。
+    const localPlaylists = useFoliaPlaylistsStore(state => state.playlists);
     // The window for matching lyrics by hand: the key of the song it was opened for, or none. It
     // is open only while that song plays, and another song closes it for good.
     const [lyricMatchSongKey, setLyricMatchSongKey] = useState<string | null>(null);
     const managedCachedCoverObjectUrlRef = useRef<string | null>(null);
+    // The source the shown local song's cover was picked from (its online cover or its own; null: none), set where this
+    // controller shows one (a play, the match after it, a refresh). A refresh picks the cover again only when the
+    // record's source differs from it; it is dropped as soon as another song is shown.
+    const shownCoverSourceRef = useRef<{ songKey: string; source: string | null } | null>(null);
     const resolveLocalSongRecord = useCallback((song: SongResult | null | undefined): LocalSong | undefined => {
         const songId = (song as SongResult & { localRef?: { songId: string } } | null | undefined)?.localRef?.songId;
         return songId ? localSongs.find(localSong => localSong.id === songId) : undefined;
     }, [localSongs]);
     // A local song's window is filled from its library record: without the record there is no
     // window to draw, so none is open.
-    const hasLyricMatchWindow = useCallback((song: SongResult): boolean => (
-        !isLocalPlaybackSong(song) || resolveLocalSongRecord(song) !== undefined
+    const hasLocalSongRecord = useCallback((song: SongResult): boolean => (
+        resolveLocalSongRecord(song) !== undefined
     ), [resolveLocalSongRecord]);
+    const hasLyricMatchWindow = useCallback((song: SongResult): boolean => (
+        hasLyricMatchWindowFor(song, hasLocalSongRecord)
+    ), [hasLocalSongRecord]);
     const isLyricMatchOpen = lyricMatchSongKey !== null && currentSong !== null
         && getPlaybackSongKey(currentSong) === lyricMatchSongKey
         && hasLyricMatchWindow(currentSong);
@@ -286,6 +329,14 @@ export function useLibraryPlaybackController({
         };
     }, [revokeManagedCachedCoverObjectUrl]);
 
+    // Another song shown (by this controller or anything else): the remembered source is not its cover's.
+    useEffect(() => usePlaybackStore.subscribe((state) => {
+        const remembered = shownCoverSourceRef.current;
+        if (remembered && (!state.currentSong || getPlaybackSongKey(state.currentSong) !== remembered.songKey)) {
+            shownCoverSourceRef.current = null;
+        }
+    }), []);
+
     useEffect(() => {
         if (!isLocalPlaybackSong(currentSong)) {
             revokeManagedCachedCoverObjectUrl();
@@ -319,30 +370,79 @@ export function useLibraryPlaybackController({
         });
     }, []);
 
-    const loadLocalPlaylists = useCallback(async () => {
-        try {
-            const playlists = await getLocalPlaylists();
-            setLocalPlaylists(playlists);
-        } catch (error) {
-            console.error('Failed to load local playlists:', error);
-        }
+    const loadFoliaPlaylists = useCallback(() => useFoliaPlaylistsStore.getState().refresh(), []);
+
+    // 后台补元数据（services/localMetadataFill.ts）按批报来改了的歌：只把这几条的最新记录换进 localSongs，不整表重读。
+    useEffect(() => {
+        const handleSongsPatched = (event: Event) => {
+            const { songIds } = (event as CustomEvent<LocalSongsPatchedDetail>).detail;
+            if (songIds.length === 0) return;
+            void Promise.all(songIds.map(songId => getLocalSong(songId)))
+                .then(records => patchLocalSongsInState(records.filter((record): record is LocalSong => Boolean(record))))
+                .catch((error: unknown) => {
+                    console.warn('[LocalMusic] Failed to read patched local songs:', error);
+                });
+        };
+        window.addEventListener(LOCAL_SONGS_PATCHED_EVENT, handleSongsPatched);
+        return () => window.removeEventListener(LOCAL_SONGS_PATCHED_EVENT, handleSongsPatched);
+    }, [patchLocalSongsInState]);
+
+    // A song's lyric search stopped or let go (services/localLyricSearchStop.ts): that one field of the records held
+    // here follows the library, in place. A record held here is written back whole at times (a file handle found again
+    // in its folder): one that still had the misses would bring them back. Nothing is replaced, so nothing redraws and
+    // an open match window keeps its search.
+    useEffect(() => {
+        const handleSearchStopChanged = (event: Event) => {
+            const { songIds } = (event as CustomEvent<LocalSongsPatchedDetail>).detail;
+            if (songIds.length === 0) return;
+            void Promise.all(songIds.map(songId => getLocalSong(songId)))
+                .then(records => applyStoredLyricSearchMisses(
+                    localSongsInMemoryRef.current,
+                    records.filter((record): record is LocalSong => Boolean(record)),
+                ))
+                .catch((error: unknown) => {
+                    console.warn('[LocalMusic] Failed to read songs whose lyric search stopped or went again:', error);
+                });
+        };
+        window.addEventListener(LOCAL_LYRIC_SEARCH_STOP_EVENT, handleSearchStopChanged);
+        return () => window.removeEventListener(LOCAL_LYRIC_SEARCH_STOP_EVENT, handleSearchStopChanged);
     }, []);
+
+    // The shown local song's instrumental mark flipped in a rebuild (the match window, the library, the command
+    // palette): its lyrics change where they are, without playing it again. Shared by the library reload below and
+    // the refresh of the playing song when its record is patched.
+    // `isLatest` is the caller's: a refresh overtaken by a later one writes nothing more.
+    const followPureMusicMark = useCallback(async (
+        shownBefore: SongResult,
+        rebuilt: SongResult,
+        record: LocalSong,
+        isLatest: () => boolean,
+    ) => {
+        if (Boolean(rebuilt.isPureMusic) === Boolean(shownBefore.isPureMusic)) return;
+        const resolvedLyrics = await resolveLocalSongLyrics(record, useLyricSettingsStore.getState().localLyricsPriority);
+        const shown = usePlaybackStore.getState();
+        if (!isLatest() || !isSamePlaybackSong(shown.currentSong, shownBefore)) return;
+        // The screen has this source and these lyrics or none already (a stale flag in a snapshot
+        // "flipping"): nothing changes, so the current line is not cleared.
+        if (resolvedLyrics.source === shown.activeLocalLyricsSource
+            && Boolean(resolvedLyrics.lyrics?.lines.length) === Boolean(shown.lyrics?.lines.length)) return;
+        setLyrics(resolvedLyrics.lyrics);
+        setActiveLocalLyricsSource(resolvedLyrics.source);
+        setCurrentLineIndex(-1);
+    }, [setLyrics]);
 
     const onRefreshLocalSongs = useCallback(async () => {
         const [songs, catalog] = await Promise.all([
             getLocalSongs(),
             getLocalLibraryCatalogSnapshot(),
-            loadLocalPlaylists(),
+            loadFoliaPlaylists(),
         ]);
         setLocalSongs(songs);
-        const songsById = new Map(songs.map(song => [song.id, song]));
-        const rebuild = (snapshot: SongResult): SongResult | null => {
-            if (!isLocalPlaybackSong(snapshot)) return snapshot;
-            const localSong = songsById.get(snapshot.localRef.songId);
-            return localSong ? buildLocalQueue([localSong], undefined, catalog)[0] || null : null;
-        };
+        // One rebuilder for the shown song and the whole queue: the catalog is indexed once for all of them.
+        const rebuild = createLocalSongRebuilder(songs, withLocalAlbumCovers(catalog, songs));
         const playingBefore = usePlaybackStore.getState().currentSong;
-        if (playingBefore && !rebuild(playingBefore)) {
+        const rebuiltPlaying = playingBefore ? rebuild(playingBefore) : null;
+        if (playingBefore && !rebuiltPlaying) {
             // The playing local file is no longer in the library: no song is shown. Its load, if one
             // is still running, stops at its next check and never clears these two itself. Where
             // another song was asked for meanwhile, the two are that play's and stay.
@@ -357,34 +457,57 @@ export function useLibraryPlaybackController({
         }
         setPlayQueue(previous => previous.map(rebuild).filter((song): song is SongResult => Boolean(song)));
 
-        // The playing song marked as instrumental or unmarked (the match window, the library, the command
-        // palette): its lyrics change where they are, without playing it again.
-        if (!isLocalPlaybackSong(playingBefore)) return;
-        const record = songsById.get(playingBefore.localRef.songId);
-        const rebuilt = rebuild(playingBefore);
-        if (!record || !rebuilt || Boolean(rebuilt.isPureMusic) === Boolean(playingBefore.isPureMusic)) return;
-        const resolvedLyrics = await resolveLocalSongLyrics(record, useLyricSettingsStore.getState().localLyricsPriority);
-        const shown = usePlaybackStore.getState();
-        if (!isSamePlaybackSong(shown.currentSong, playingBefore)) return;
-        // The screen has this source and these lyrics or none already (a stale flag in a snapshot
-        // "flipping"): nothing changes, so the current line is not cleared.
-        if (resolvedLyrics.source === shown.activeLocalLyricsSource
-            && Boolean(resolvedLyrics.lyrics?.lines.length) === Boolean(shown.lyrics?.lines.length)) return;
-        setLyrics(resolvedLyrics.lyrics);
-        setActiveLocalLyricsSource(resolvedLyrics.source);
-        setCurrentLineIndex(-1);
-    }, [loadLocalPlaylists, setCurrentSong, setIsLyricsLoading, setLyrics, setPlayQueue, shouldAutoPlayRef]);
+        if (!isLocalPlaybackSong(playingBefore) || !rebuiltPlaying) return;
+        const record = songs.find(song => song.id === playingBefore.localRef.songId);
+        if (record) await followPureMusicMark(playingBefore, rebuiltPlaying, record, () => true);
+    }, [followPureMusicMark, loadFoliaPlaylists, setCurrentSong, setIsLyricsLoading, setPlayQueue, shouldAutoPlayRef]);
 
-    const getFavoriteLocalPlaylist = useMemo(
+    // The playing song among the patched ones (its match window, a restore to the file's metadata, the background fill,
+    // the library's match windows), or whichever local song plays when the library changed as a whole (a switch turned
+    // off, a restore of everything): that one song is rebuilt from its record where the player shows it, without
+    // playing it again. During a scan the library-wide event comes often; the refresh reads one song and writes, and
+    // fetches its cover, only what changed.
+    useEffect(() => {
+        const refresh = (songIds: readonly string[] | 'shown') => {
+            refreshShownLocalSong(songIds, {
+                readSong: getLocalSong,
+                // The album covers of the library held here: a song without a cover keeps the one it borrows.
+                readCatalog: async () => withLocalAlbumCovers(await getLocalLibraryCatalogSnapshot(), localSongsInMemoryRef.current),
+                loadCover: loadCachedOrFetchCover,
+                shownCoverSource: songKey => (
+                    shownCoverSourceRef.current?.songKey === songKey ? shownCoverSourceRef.current.source : undefined
+                ),
+                showCover: (songKey, coverUrl, source) => {
+                    setManagedCachedCoverUrl(coverUrl);
+                    shownCoverSourceRef.current = { songKey, source };
+                },
+                followPureMusicMark,
+            }).catch((error: unknown) => {
+                console.warn('[LocalMusic] Failed to refresh the playing local song:', error);
+            });
+        };
+        const handleShownSongPatched = (event: Event) => refresh((event as CustomEvent<LocalSongsPatchedDetail>).detail.songIds);
+        const handleLibraryUpdated = () => refresh('shown');
+        window.addEventListener(LOCAL_SONGS_PATCHED_EVENT, handleShownSongPatched);
+        window.addEventListener(LOCAL_MUSIC_UPDATED_EVENT, handleLibraryUpdated);
+        return () => {
+            window.removeEventListener(LOCAL_SONGS_PATCHED_EVENT, handleShownSongPatched);
+            window.removeEventListener(LOCAL_MUSIC_UPDATED_EVENT, handleLibraryUpdated);
+        };
+    }, [followPureMusicMark, setManagedCachedCoverUrl]);
+
+    const favoritePlaylist = useMemo(
         () => localPlaylists.find(playlist => playlist.isFavorite) ?? null,
         [localPlaylists],
     );
+    // 红心的点亮状态只要 key：store 里常驻的那一份（只读主键，不读条目）。
+    const favoriteSongKeys = useFoliaPlaylistsStore(state => state.favoriteKeys);
 
     const loadBaseOnlineLyrics = useCallback(async (
         onlineSong: SongResult,
         fallbackLyrics: LyricData | null = lyrics
     ): Promise<LyricData | null> => {
-        const cachedLyrics = await getSongCacheWithLegacyMigration<LyricData>('lyric', onlineSong, migrateLyricDataRenderHints);
+        const cachedLyrics = await readCachedPlaybackLyrics(onlineSong);
         if (cachedLyrics) return cachedLyrics;
 
         const prefetched = getPrefetchedData(onlineSong, audioQuality);
@@ -408,66 +531,32 @@ export function useLibraryPlaybackController({
     // 同一文件被导入两次时，歌单里留下的是 canonical 那一份的 id，而播放中的可能是另一份副本。
     const canonicalLocalSongIds = useMemo(() => buildCanonicalLocalSongIdIndex(localSongs), [localSongs]);
 
-    const isLocalSongLiked = useCallback((song: SongResult | null) => {
-        if (!song || !isLocalPlaybackSong(song) || !getFavoriteLocalPlaylist) {
+    // 红心归 Folia 管的歌（本地歌、没有账号收藏能力的音源的歌，utils/foliaHeart）是不是在「我喜欢的音乐」里。
+    const isFoliaSongLiked = useCallback((song: SongResult | null) => {
+        if (!song || !favoritePlaylist) {
             return false;
+        }
+        if (!isLocalPlaybackSong(song)) {
+            return favoriteSongKeys.has(getPlaybackSongKey(song));
         }
 
         const songId = song.localRef.songId;
-        return getFavoriteLocalPlaylist.songIds.includes(canonicalLocalSongIds.get(songId) ?? songId);
-    }, [canonicalLocalSongIds, getFavoriteLocalPlaylist]);
+        return favoriteSongKeys.has(foliaLocalSongKey(canonicalLocalSongIds.get(songId) ?? songId));
+    }, [canonicalLocalSongIds, favoriteSongKeys, favoritePlaylist]);
 
-    const saveCurrentQueueAsLocalPlaylist = useCallback(async (name: string) => {
+    // 把当前队列存成一张 Folia 歌单：任何来源的队列都行（一张歌单里可以混着各个来源），舞台歌不收。
+    // 一首都收不进时抛错。歌单的列表不用在这里重读：服务写完会通知 useFoliaPlaylistsStore。
+    const saveCurrentQueueAsPlaylist = useCallback(async (name: string) => {
         const trimmedName = name.trim();
         if (!trimmedName) {
             throw new Error('Playlist name is empty');
         }
+        await createFoliaPlaylistFromPickedSongs(trimmedName, playQueue);
+    }, [playQueue]);
 
-        // TODO: Define cross-source playlist export before allowing mixed queues to be saved.
-        if (hasMixedPlaybackSources(playQueue)) {
-            throw new Error('Mixed-source queues cannot be saved as playlists yet');
-        }
-
-        const queueSongs = playQueue
-            .map(resolveLocalSongRecord)
-            .filter((song): song is LocalSong => Boolean(song?.id));
-
-        if (!queueSongs.length) {
-            throw new Error('No local songs in queue');
-        }
-
-        await createLocalPlaylist(trimmedName, queueSongs);
-        await loadLocalPlaylists();
-    }, [loadLocalPlaylists, playQueue, resolveLocalSongRecord]);
-
-    // The six below take the songs the picker was asked for: the shown song (which during a blend is
-    // not the store's current song), or a group of the scratchpad's. They are all of one source.
-    const addPickedSongsToLocalPlaylist = useCallback(async (playlistId: string, songs: SongResult[]) => {
-        const localSongs = songs.map(song => (isLocalPlaybackSong(song) ? resolveLocalSongRecord(song) : null));
-        if (localSongs.length === 0 || localSongs.some(song => !song)) {
-            throw new Error('Picked songs are not all local');
-        }
-
-        await addSongsToLocalPlaylist(playlistId, localSongs as LocalSong[]);
-        await loadLocalPlaylists();
-    }, [loadLocalPlaylists, resolveLocalSongRecord]);
-
-    const createLocalPlaylistWithSongs = useCallback(async (name: string, songs: SongResult[]) => {
-        const trimmedName = name.trim();
-        if (!trimmedName) {
-            throw new Error('Playlist name is empty');
-        }
-
-        const localSongs = songs.map(song => (isLocalPlaybackSong(song) ? resolveLocalSongRecord(song) : null));
-        if (localSongs.length === 0 || localSongs.some(song => !song)) {
-            throw new Error('Picked songs are not all local');
-        }
-
-        await createLocalPlaylist(trimmedName, localSongs as LocalSong[]);
-        await loadLocalPlaylists();
-        setStatusMsg({ type: 'success', text: t('status.playlistUpdated') || '' });
-    }, [loadLocalPlaylists, resolveLocalSongRecord, setStatusMsg, t]);
-
+    // The four below take the songs the picker was asked for: the shown song (which during a blend is
+    // not the store's current song), or the ones a scratchpad group or a library card asked for. They
+    // are the source pane's, so all of one source; the Folia pane writes through the playlist service itself.
     const addPickedSongsToOnlinePlaylist = useCallback(async (playlist: ProviderCollection, songs: SongResult[]) => {
         const refused = songs.find(song => !omni.canAddSongToPlaylist(song));
         if (refused) {
@@ -520,26 +609,34 @@ export function useLibraryPlaybackController({
         setStatusMsg({ type: 'success', text: t('status.playlistUpdated') || '' });
     }, [setStatusMsg, t]);
 
-    const handleLocalSongMatch = useCallback(async (localSong: LocalSong): Promise<{ updatedLocalSong: LocalSong; matchedSongResult: SongResult | null; }> => {
+    // `isCurrent`: whether the song is still the one wanted; its matching loader shows only while it is.
+    const handleLocalSongMatch = useCallback(async (localSong: LocalSong, isCurrent: () => boolean): Promise<{ updatedLocalSong: LocalSong; matchedSongResult: SongResult | null; }> => {
         let updatedLocalSong = localSong;
         let matchedSongResult: SongResult | null = null;
-        const onlineFirst = useLyricSettingsStore.getState().localLyricsPriority === 'online';
-        const needsLyricsMatch = (
-            (onlineFirst || (!localSong.hasLocalLyrics && !localSong.hasEmbeddedLyrics))
-            && (!localSong.matchedLyrics && !localSong.matchedIsPureMusic
-                || shouldRefreshLocalSongLyricsFromMetadata(localSong))
-        );
-        const needsCoverMatch = !hasLocalSongCover(localSong) && !localSong.onlineMetadata?.coverUrl;
+        const { matchLocalSongLyrics } = await import('../../../../services/localLyricsMatch');
 
-        // 标记为纯音乐的歌 matchLyrics 整个不做（封面也是），这里就别提示「正在匹配歌词和封面」。
-        if (!localSong.markedPureMusic && (needsLyricsMatch || needsCoverMatch) && shouldRunLocalSongAutomaticMatch(localSong)) {
-            setStatusMsg({ type: 'info', text: t('status.matchingLyricsAndCover') || '' });
-            try {
-                const { matchLyrics } = await import('../../../../services/localMusicService');
-                await matchLyrics(localSong);
-            } catch (error) {
-                console.warn('Auto-match failed:', error);
-            }
+        // Playing only matches lyrics: title, artist, album and cover are filled by the background metadata fill
+        // (services/localMetadataFill.ts). Whether to match is judged inside, on the song's latest record;
+        // 标记为纯音乐的歌 matchLocalSongLyrics 整个不做，只有真要匹配时才提示「正在匹配歌词」：它是播放频道里的
+        // 延迟加载卡，预匹配命中、很快就匹配完的歌什么也不弹；匹配结束后静默收掉，换歌时随这首的卡一起被换掉。
+        // Set from inside the call: an object, so the checks below read it as it is then. `read` is the record the
+        // match judged on (the latest, or the one given when it could not be read).
+        const matching = { started: false, read: localSong };
+        let loader: StatusMessage | null = null;
+        try {
+            // Takes the match made ahead of time while this song was next (services/lyricPrematch.ts), if any.
+            await matchLocalSongLyrics(localSong, {
+                onRead: (song) => { matching.read = song; },
+                onMatching: () => {
+                    matching.started = true;
+                    loader = beginStatusLoading(t('status.matchingLyrics') || '', { channel: 'playback-load', isCurrent });
+                },
+            });
+        } catch (error) {
+            console.warn('Auto-match failed:', error);
+        }
+        cancelStatusLoading(loader);
+        if (matching.started) {
             // 只把这一首的最新记录换进 localSongs。以前这里整表 loadLocalSongs，换掉了预热正在写的那批对象，
             // 预热结果因此到不了下一次切歌；整表替换还会让依赖 localSongs 的曲库视图跟着全量重算。
             const found = await getLocalSong(localSong.id);
@@ -547,6 +644,11 @@ export function useLibraryPlaybackController({
                 updatedLocalSong = found;
                 patchLocalSongsInState([found]);
             }
+        } else if (!isSameLocalSongRecord(matching.read, localSong)) {
+            // Not matched, but the record changed since the player read it (a metadata fill, or lyrics of its own):
+            // the one already read goes in, without reading again.
+            updatedLocalSong = matching.read;
+            patchLocalSongsInState([matching.read]);
         }
 
         return { updatedLocalSong, matchedSongResult };
@@ -564,7 +666,10 @@ export function useLibraryPlaybackController({
             useLyricSettingsStore.getState().localLyricsPriority,
         );
 
-        const catalog = await getLocalLibraryCatalogSnapshot();
+        // `coverUrl` stays the song's own (the source of the cover the player caches); the song shown, and the queue
+        // built with this catalog, show its album's cover where it has none. The snapshot is indexed once until the
+        // catalog changes (getLocalLibraryIndex), not again on every play.
+        const catalog = withLocalAlbumCovers(await getLocalLibraryCatalogSnapshot(), localSongsInMemoryRef.current);
         const unifiedSong = applyLocalLibraryEntityDisplay(buildUnifiedLocalSong({
             localSong: localData,
             matchedSong,
@@ -641,33 +746,17 @@ export function useLibraryPlaybackController({
         setStatusMsg({
             type: 'success',
             text: queueAddBehavior === 'next' ? (t('status.insertedToNext') || '') : (t('status.queueUpdated') || ''),
-            nonce: Date.now(),
+            channel: 'queue-edit',
             durationMs: 1200,
         });
     }, [persistLastPlaybackCache, queueAddBehavior, resolveLocalMetadataUI, setPlayQueue, setStatusMsg, t]);
 
-    // 预热一首本地歌曲的封面与在线匹配；可能写过库（提取了封面或跑过匹配）时返回 true，供调用方回写到 localSongs。
+    // 预热一首本地歌曲的封面；提取了封面（写过库）时返回 true，供调用方回写到 localSongs。歌词不在这里匹配：
+    // 下一首的歌词由预取先匹配好、只放在内存里，等它真正播放时才写库（services/lyricPrematch.ts）。
     const prewarmLocalSongMetadata = useCallback(async (localSong: LocalSong): Promise<boolean> => {
         const preparedLocalSong = await ensureLocalSongCoverAsset(localSong);
         const coverExtracted = preparedLocalSong !== localSong;
         Object.assign(localSong, preparedLocalSong);
-
-        const onlineFirst = useLyricSettingsStore.getState().localLyricsPriority === 'online';
-        const needsLyricsMatch = (
-            (onlineFirst || (!localSong.hasLocalLyrics && !localSong.hasEmbeddedLyrics))
-            && (!localSong.matchedLyrics && !localSong.matchedIsPureMusic
-                || shouldRefreshLocalSongLyricsFromMetadata(localSong))
-        );
-        const needsCoverMatch = !hasLocalSongCover(localSong) && !localSong.onlineMetadata?.coverUrl;
-        if (!localSong.markedPureMusic && (needsLyricsMatch || needsCoverMatch) && shouldRunLocalSongAutomaticMatch(localSong)) {
-            try {
-                const { matchLyrics } = await import('../../../../services/localMusicService');
-                await matchLyrics(localSong);
-            } catch (error) {
-                console.warn('[LocalPrewarm] Failed to prewarm local song metadata:', error);
-            }
-            return true;
-        }
         return coverExtracted;
     }, []);
 
@@ -695,8 +784,8 @@ export function useLibraryPlaybackController({
                 for (const nearbySong of nearbySongs) {
                     if (await prewarmLocalSongMetadata(nearbySong)) touchedSongIds.push(nearbySong.id);
                 }
-                // 预热结果必须回到 localSongs：队列与预热都从这里取记录，拿到旧快照就会重新提取封面、重新联网匹配。
-                // 等三首都做完才回写，此时才从库里读：每首做完就读的话，等后面几首联网匹配的这几秒里，
+                // 预热结果必须回到 localSongs：队列与预热都从这里取记录，拿到旧快照就会重新提取封面。
+                // 等三首都做完才回写，此时才从库里读：每首做完就读的话，等后面几首提取封面的这段时间里，
                 // 用户的改动或切到这首后的匹配写回会被这份更早的读覆盖回去。攒齐一次性回写，曲库视图只重算一次。
                 const records = await Promise.all(touchedSongIds.map(songId => getLocalSong(songId)));
                 patchLocalSongsInState(records.filter((record): record is LocalSong => Boolean(record)));
@@ -718,7 +807,7 @@ export function useLibraryPlaybackController({
             // Another song was asked for while the file was read: this failure is not the listener's
             // any more, and is neither said nor told.
             if (stillWanted()) {
-                setStatusMsg({ type: 'error', text: t('status.localFileAccessError') || '' });
+                sayPlaybackResult({ type: 'error', text: t('status.localFileAccessError') || '' });
                 notifyPlaybackFailed({ song: toReportedLocalSong(localSong), reason: null, phase: 'play', willAutoSkip: false });
             }
             // The song before plays on: its play is no longer overtaken (`onceShown` in currentSong.ts).
@@ -765,6 +854,7 @@ export function useLibraryPlaybackController({
         setCurrentLineIndex(-1);
         currentTime.set(start.startAtSec);
         showSong(initialMeta.unifiedSong);
+        shownCoverSourceRef.current = { songKey: initialSongKey, source: initialMeta.coverUrl };
         if ('file' in audio) {
             // Loaded paused from its beginning; the HiFi bridge starts it, as the web route's autoplay starts <audio>.
             void beginHifiTrack({
@@ -778,9 +868,13 @@ export function useLibraryPlaybackController({
         }
 
         if (initialMeta.coverUrl) {
-            loadCachedOrFetchCover(`cover_local_${preparedLocalSong.id}`, initialMeta.coverUrl).then((resolvedCoverUrl) => {
-                if (askedSongKeyRef.current === initialSongKey) {
+            const initialCoverSource = initialMeta.coverUrl;
+            loadCachedOrFetchCover(`cover_local_${preparedLocalSong.id}`, initialCoverSource).then((resolvedCoverUrl) => {
+                // A refresh may have picked another source meanwhile (the record changed): its cover stands.
+                if (askedSongKeyRef.current === initialSongKey && shownCoverSourceRef.current?.source === initialCoverSource) {
                     setManagedCachedCoverUrl(resolvedCoverUrl);
+                } else if (resolvedCoverUrl && isBlobObjectUrl(resolvedCoverUrl)) {
+                    URL.revokeObjectURL(resolvedCoverUrl);
                 }
             });
         } else {
@@ -814,7 +908,7 @@ export function useLibraryPlaybackController({
                 durationMs: 8000,
             });
         } else if (!start.quiet) {
-            setStatusMsg({ type: 'success', text: t('status.localMusicLoaded')});
+            sayPlaybackResult({ type: 'success', text: t('status.localMusicLoaded')});
         }
         void restoreCachedThemeForSong(initialMeta.unifiedSong).catch((error) => {
             console.warn('Theme load error', error);
@@ -833,7 +927,7 @@ export function useLibraryPlaybackController({
             let prewarmBaseSong = preparedLocalSong;
 
             try {
-                const { updatedLocalSong, matchedSongResult } = await handleLocalSongMatch(preparedLocalSong);
+                const { updatedLocalSong, matchedSongResult } = await handleLocalSongMatch(preparedLocalSong, () => !overtaken());
                 prewarmBaseSong = updatedLocalSong;
                 if (overtaken()) return;
 
@@ -847,12 +941,17 @@ export function useLibraryPlaybackController({
                 supplyLyricsAfterEmptyLoad();
 
                 if (updatedMeta.coverUrl && updatedMeta.coverUrl !== initialMeta.coverUrl) {
-                    loadCachedOrFetchCover(`cover_local_${updatedLocalSong.id}`, updatedMeta.coverUrl).then((resolvedCoverUrl) => {
-                        if (askedSongKeyRef.current === initialSongKey) {
+                    const updatedCoverSource = updatedMeta.coverUrl;
+                    shownCoverSourceRef.current = { songKey: initialSongKey, source: updatedCoverSource };
+                    loadCachedOrFetchCover(`cover_local_${updatedLocalSong.id}`, updatedCoverSource).then((resolvedCoverUrl) => {
+                        if (askedSongKeyRef.current === initialSongKey && shownCoverSourceRef.current?.source === updatedCoverSource) {
                             setManagedCachedCoverUrl(resolvedCoverUrl);
+                        } else if (resolvedCoverUrl && isBlobObjectUrl(resolvedCoverUrl)) {
+                            URL.revokeObjectURL(resolvedCoverUrl);
                         }
                     });
                 } else if (!updatedMeta.coverUrl) {
+                    shownCoverSourceRef.current = { songKey: initialSongKey, source: null };
                     setManagedCachedCoverUrl(null);
                 }
 
@@ -908,7 +1007,7 @@ export function useLibraryPlaybackController({
         const shouldNavigateToPlayer = options.shouldNavigateToPlayer ?? true;
         const config = getNavidromeConfig();
         if (!config) {
-            setStatusMsg({ type: 'error', text: 'Navidrome not configured' });
+            sayPlaybackResult({ type: 'error', text: 'Navidrome not configured' });
             notifyPlaybackFailed({ song: navidromeSong, reason: null, phase: 'play', willAutoSkip: false });
             stillWanted.abandon();
             return;
@@ -938,22 +1037,13 @@ export function useLibraryPlaybackController({
                 migrateMatchedLyricsCarrierRenderHints,
             );
 
-            let nextLyrics: LyricData | null = null;
             let coverUrl: string | undefined;
             let showedLoadingToast = false;
-            if (matchData) {
-                if (matchData.lyricsSource === 'online' && matchData.matchedLyrics) {
-                    nextLyrics = matchData.matchedLyrics;
-                }
-                if (matchData.useOnlineCover && matchData.matchedCoverUrl) {
-                    coverUrl = matchData.matchedCoverUrl;
-                }
+            if (matchData?.useOnlineCover && matchData.matchedCoverUrl) {
+                coverUrl = matchData.matchedCoverUrl;
             }
-
-            if (!nextLyrics) {
-                await hydrateNavidromeLyricPayload(config, navidromeSong);
-                nextLyrics = await resolvePreferredNavidromeLyrics(navidromeSong);
-            }
+            // Stored online lyrics, else the server's: the same judgment the next song's prematch makes.
+            let nextLyrics = await readNavidromeSongOwnLyrics(config, navidromeSong, matchData);
             // Before the search for lyrics elsewhere: it asks other services and tells the listener.
             if (givesUp()) return;
 
@@ -962,92 +1052,26 @@ export function useLibraryPlaybackController({
             let matchedLyricsSource: SongResult['matchedLyricsSource'] | undefined;
             let matchedLyricsProviderPlatform: SongResult['matchedLyricsProviderPlatform'] | undefined;
 
-            if (!nextLyrics && !matchData?.noAutoMatch && !matchData?.matchedIsPureMusic) {
+            if (!nextLyrics && navidromeSongMayAutoMatch(matchData)) {
                 try {
                     if (!showedLoadingToast && !start.quiet) {
-                        setStatusMsg({ type: 'info', activity: 'loading', text: t('status.loadingSong') || '' });
+                        setStatusMsg({ type: 'info', activity: 'loading', text: t('status.loadingSong') || '', channel: 'playback-load' });
                         showedLoadingToast = true;
                     }
-                    const navidromeMetadata = getProviderSongMetadata(navidromeSong);
-                    const artistName = navidromeMetadata.artists.map(artist => artist.name).filter(Boolean).join(', ');
-                    const albumName = navidromeMetadata.album?.name || '';
-  const settingsLyricSettings = useLyricSettingsStore.getState();
-
-                    if (settingsLyricSettings.autoUseBestLyric) {
-                        const bestMatch = await autoMatchBestLyric(navidromeSong.name, artistName, navidromeMetadata.durationMs, {
-                            album: albumName,
-                            preferredSource: settingsLyricSettings.preferredAlternativeLyricSource,
-                        });
-                        if (bestMatch?.isPureMusic) {
-                            isAutoMatched = true;
-                            autoMatchedLyrics = null;
-                            (navidromeSong as NavidromeSong & { matchedIsPureMusic?: boolean; }).matchedIsPureMusic = true;
-                        } else if (bestMatch && 'lyrics' in bestMatch) {
-                            nextLyrics = bestMatch.lyrics;
-                            autoMatchedLyrics = bestMatch.lyrics;
-                            isAutoMatched = true;
-                            matchedLyricsSource = bestMatch.source;
-                            matchedLyricsProviderPlatform = bestMatch.matchedLyricsProviderPlatform;
-
-                            const newMatchData: NavidromeMatchData = {
-                                matchedLyrics: bestMatch.lyrics,
-                                matchedLyricsSource: bestMatch.source,
-                                matchedLyricsProviderPlatform: bestMatch.matchedLyricsProviderPlatform,
-                                lyricsSource: 'online',
-                                useOnlineLyrics: true,
-                            };
-
-                            if (bestMatch.source === 'netease' || (bestMatch.source === 'amll' && bestMatch.matchedLyricsProviderPlatform === 'ncm')) {
-                                newMatchData.matchedSongId = bestMatch.id as number;
-                                try {
-                                    const nSong = await omni.getSongDetail('netease', bestMatch.id);
-                                    if (nSong) {
-                                        const metadata = getProviderSongMetadata(nSong, 'netease');
-                                        newMatchData.matchedArtists = metadata.artists.map(artist => artist.name).join(', ');
-                                        newMatchData.matchedAlbumName = metadata.album?.name;
-                                        const coverUrl = metadata.coverUrl;
-                                        if (coverUrl) {
-                                            newMatchData.matchedCoverUrl = coverUrl.replace('http:', 'https:');
-                                            newMatchData.useOnlineCover = true;
-                                        }
-                                    }
-                                } catch (err) {
-                                    console.error('[NaviPlay] Failed to fetch NetEase song detail for metadata:', err);
-                                }
-                            }
-
-                            await saveToCache(getNavidromeMatchCacheKey(navidromeSong), newMatchData);
-                        }
+                    // The match made ahead of time when this song was next, else its own (navidromeLyricMatch.ts).
+                    const outcome = await matchNavidromeSongLyricsOnPlay(navidromeSong);
+                    if (outcome.isAutoMatched) {
+                        nextLyrics = outcome.lyrics;
+                        autoMatchedLyrics = outcome.autoMatchedLyrics;
+                        isAutoMatched = true;
+                        matchedLyricsSource = outcome.matchedLyricsSource;
+                        matchedLyricsProviderPlatform = outcome.matchedLyricsProviderPlatform;
                     }
-
-                    if (!isAutoMatched) {
-                        const searchQuery = `${navidromeSong.name} ${artistName}`.trim();
-                        const searchPage = await omni.searchProviderSongs('netease', searchQuery, { limit: 1, offset: 0 });
-
-                        if (searchPage?.items?.length) {
-                            const matchedSong = searchPage.items[0];
-                            const lyricResult = await omni.getLyrics(matchedSong);
-                            nextLyrics = lyricResult?.lyrics || null;
-                            (navidromeSong as NavidromeSong & { matchedIsPureMusic?: boolean; }).matchedIsPureMusic = lyricResult?.isPureMusic || false;
-                            if (nextLyrics || lyricResult?.isPureMusic) {
-                                autoMatchedLyrics = nextLyrics;
-                                isAutoMatched = true;
-                                matchedLyricsSource = 'netease';
-
-                            const newMatchData: NavidromeMatchData = {
-                                matchedSongId: matchedSong.id,
-                                matchedLyrics: nextLyrics || undefined,
-                                matchedIsPureMusic: lyricResult?.isPureMusic || false,
-                                matchedLyricsSource: 'netease',
-                                    lyricsSource: 'online',
-                                    useOnlineLyrics: true,
-                                };
-                                await saveToCache(getNavidromeMatchCacheKey(navidromeSong), newMatchData);
-                            }
-                        }
+                    if (outcome.matchedIsPureMusic !== undefined) {
+                        (navidromeSong as NavidromeSong & { matchedIsPureMusic?: boolean; }).matchedIsPureMusic = outcome.matchedIsPureMusic;
                     }
                 } catch (error) {
-                    console.warn('[App] Failed to fetch Netease lyrics for Navidrome song:', error);
+                    console.warn('[App] Failed to fetch online lyrics for Navidrome song:', error);
                 }
             }
 
@@ -1142,7 +1166,7 @@ export function useLibraryPlaybackController({
                 navigateToPlaybackView();
             }
             settlePlayerStateForStart(start.autoplay);
-            if (!start.quiet) setStatusMsg({ type: 'success', text: t('status.navidromeSongLoaded')});
+            if (!start.quiet) sayPlaybackResult({ type: 'success', text: t('status.navidromeSongLoaded')});
             void restoreCachedThemeForSong(unifiedSong).catch((error) => {
                 console.warn('Theme load error', error);
             });
@@ -1151,7 +1175,7 @@ export function useLibraryPlaybackController({
             // No longer wanted: the failure is not said over the song that plays now, nor told.
             if (givesUp()) return;
             if (!shown) stillWanted.abandon();
-            setStatusMsg({ type: 'error', text: t('status.playbackFailed')});
+            sayPlaybackResult({ type: 'error', text: t('status.playbackFailed')});
             setIsLyricsLoading(false);
             // The Navidrome carrier itself is told (it is the SongResult playSong knows): a unified song
             // built here from the same broken record could throw again.
@@ -1178,10 +1202,6 @@ export function useLibraryPlaybackController({
         userId,
     ]);
 
-    const onMatchNavidromeSong = useCallback(async () => {
-        setStatusMsg({ type: 'info', text: t('navidrome.fetchingLyrics')});
-    }, [setStatusMsg, t]);
-
     const handleUpdateLocalLyrics = useCallback(async (content: string, isTranslation: boolean, fileName?: string) => {
         if (!isLocalPlaybackSong(currentSong)) return;
 
@@ -1189,6 +1209,8 @@ export function useLibraryPlaybackController({
         if (!localData) return;
 
         const updatedLocalSong = applyUploadedLocalLyrics(localData, { content, isTranslation, fileName });
+        // A lyric search under way for the song counts no miss once it ends: the lyrics came after it began.
+        noteLocalSongLyricSearchCleared([localData.id]);
 
         try {
             const { saveLocalSong } = await import('../../../../services/db');
@@ -1242,14 +1264,16 @@ export function useLibraryPlaybackController({
     }, [currentSong, loadLocalSongs, resolveLatestLocalSongRecord, setCurrentLineIndex, setCurrentSong, setLyrics, setStatusMsg]);
 
     // Opens that window for the song that plays, whatever its kind. A stage song has none.
-    const openLyricMatch = useCallback(() => {
-        if (!currentSong || isStagePlaybackSong(currentSong) || !hasLyricMatchWindow(currentSong)) {
-            return;
+    const canOpenLyricMatch = canOpenLyricMatchFor(currentSong, hasLocalSongRecord);
+    const openLyricMatch = useCallback((): boolean => {
+        if (!canOpenLyricMatchFor(currentSong, hasLocalSongRecord)) {
+            return false;
         }
 
         setIsPanelOpen(false);
         setLyricMatchSongKey(getPlaybackSongKey(currentSong));
-    }, [currentSong, hasLyricMatchWindow, setIsPanelOpen]);
+        return true;
+    }, [currentSong, hasLocalSongRecord, setIsPanelOpen]);
 
     const closeLyricMatch = useCallback(() => {
         setLyricMatchSongKey(null);
@@ -1465,40 +1489,6 @@ export function useLibraryPlaybackController({
         }
     }, [currentSong, persistLastPlaybackCache, playQueue, resolveOnlineSongLyricsState, setCurrentLineIndex, setCurrentSong, setLyrics, setStatusMsg]);
 
-    const handleHomeMatchSong = useCallback(async (song: LocalSong) => {
-        await loadLocalSongs();
-
-        if (isLocalPlaybackSong(currentSong)) {
-            const currentLocalData = resolveLocalSongRecord(currentSong);
-            if (currentLocalData && currentLocalData.id === song.id) {
-                const updatedSongs = await getLocalSongs();
-                const updatedSong = updatedSongs.find(item => item.id === song.id);
-
-                if (updatedSong) {
-                    const resolvedUi = await resolveLocalMetadataUI(updatedSong, null);
-                    setCurrentSong(previous => isSamePlaybackSong(previous, resolvedUi.unifiedSong) ? resolvedUi.unifiedSong : previous);
-
-                    if (updatedSong.useOnlineCover && updatedSong.onlineMetadata?.coverUrl) {
-                        try {
-                            const resolvedCoverUrl = await loadCachedOrFetchCover(`cover_local_${updatedSong.id}`, updatedSong.onlineMetadata.coverUrl);
-                            setManagedCachedCoverUrl(resolvedCoverUrl || updatedSong.onlineMetadata.coverUrl);
-                        } catch (error) {
-                            console.warn('Failed to cache updated cover:', error);
-                            setManagedCachedCoverUrl(updatedSong.onlineMetadata.coverUrl);
-                        }
-                    } else {
-                        setManagedCachedCoverUrl(resolvedUi.coverUrl);
-                    }
-
-                    setLyrics(resolvedUi.lyrics);
-                    setActiveLocalLyricsSource(resolvedUi.lyricsSource);
-                    // The lyrics are set; a song still playing that was left without any may get some from a mod.
-                    if (isStillPlaying(currentSong)) supplyLyricsAfterEmptyLoad();
-                }
-            }
-        }
-    }, [currentSong, loadLocalSongs, resolveLocalMetadataUI, resolveLocalSongRecord, setCurrentSong, setLyrics, setManagedCachedCoverUrl]);
-
     const handleAutoMatchBestLyricForCurrentSong = useCallback(async (): Promise<boolean> => {
         if (!currentSong) {
             setStatusMsg({ type: 'info', text: t('status.noSongPlaying') || '' });
@@ -1511,13 +1501,17 @@ export function useLibraryPlaybackController({
         }
 
   const settingsLyricSettings = useLyricSettingsStore.getState();
-        setStatusMsg({ type: 'info', activity: 'loading', text: t('status.matchingBestLyrics') || '' });
+        setStatusMsg({ type: 'info', activity: 'loading', text: t('status.matchingBestLyrics') || '', channel: 'best-lyric-match' });
 
         try {
             if (isLocalPlaybackSong(currentSong)) {
-                // 读库里的最新记录：下面整条写回，不能带着 localSongs 里过期的字段（例如刚打的纯音乐标记）。
+                // 读库里的最新记录来定匹配用的标题、歌手和已选身份。写回只改歌词字段（patchLocalSongLyricMatch 在事务里改库里那一条）。
                 const localData = await resolveLatestLocalSongRecord(currentSong);
                 if (!localData) return false;
+                // Asked for by hand: the song's automatic lyric search, if stopped after misses in a row, goes again.
+                await forgetLocalSongLyricSearchMisses([localData.id]).catch((error: unknown) => {
+                    console.warn('[CommandPalette] Letting the song\'s lyric search go again failed:', error);
+                });
                 const catalog = await getLocalLibraryCatalogSnapshot();
                 const resolvedMetadata = resolveLocalSongMetadata(localData.id, catalog);
                 const matchContext = buildLocalSongLyricMatchContext(localData, {
@@ -1528,19 +1522,22 @@ export function useLibraryPlaybackController({
                     album: matchContext.album,
                     preferredSource: settingsLyricSettings.preferredAlternativeLyricSource,
                     metadataCandidate: matchContext.metadataCandidate,
+                    songHasLyrics: Boolean((localData.hasLocalLyrics && localData.localLyricsContent)
+                        || (localData.hasEmbeddedLyrics && localData.embeddedLyricsContent)),
+                    retryWithoutAlbum: true,
                 });
 
                 if (!bestMatch) {
-                    setStatusMsg({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
+                    sayBestLyricResult({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
                     return false;
                 }
                 if ('isPureMusic' in bestMatch) {
-                    setStatusMsg({ type: 'info', text: t('status.bestLyricsPureMusic') || '' });
+                    sayBestLyricResult({ type: 'info', text: t('status.bestLyricsPureMusic') || '' });
                     return false;
                 }
 
-                const updatedLocalSong: LocalSong = {
-                    ...localData,
+                // Only the lyric fields, onto the latest record: the copy held here may be older than a metadata fill.
+                await patchLocalSongLyricMatch(localData.id, {
                     matchedLyrics: bestMatch.lyrics,
                     matchedLyricsSongId: bestMatch.id,
                     matchedLyricsSource: bestMatch.source,
@@ -1549,10 +1546,7 @@ export function useLibraryPlaybackController({
                     // 用户主动要了最佳歌词，纯音乐标记随之取消。
                     markedPureMusic: undefined,
                     lyricsSource: 'online',
-                };
-                await applyMatchedMetadata(localData.id, {}, {
-                    lyricsOnly: true,
-                    songPatch: updatedLocalSong,
+                    lyricSearchMisses: undefined,
                 });
                 // 快照的 isPureMusic 跟记录走（标记被清掉了），localSongs 也刷新，匹配窗口才不会还显示已标记。
                 const updatedSong = { ...currentSong, isPureMusic: false };
@@ -1562,13 +1556,13 @@ export function useLibraryPlaybackController({
                 setCurrentLineIndex(-1);
                 await loadLocalSongs();
                 await persistLastPlaybackCache(updatedSong, playQueue);
-                setStatusMsg({ type: 'success', text: t('status.bestLyricsMatched') || '' });
+                sayBestLyricResult({ type: 'success', text: t('status.bestLyricsMatched') || '' });
                 return true;
             }
 
             if (isNavidromePlaybackSong(currentSong)) {
                 const navidromeSong = resolveNavidromePlaybackCarrier(currentSong);
-                if (!navidromeSong) {                        setStatusMsg({ type: 'error', text: t('status.bestLyricsMatchFailed') || '' });
+                if (!navidromeSong) {                        sayBestLyricResult({ type: 'error', text: t('status.bestLyricsMatchFailed') || '' });
                     return false;
                 }
 
@@ -1578,14 +1572,16 @@ export function useLibraryPlaybackController({
                 const bestMatch = await autoMatchBestLyric(navidromeSong.name, artistName, navidromeMetadata.durationMs, {
                     album: albumName,
                     preferredSource: settingsLyricSettings.preferredAlternativeLyricSource,
+                    songHasLyrics: await navidromeSongHasServerLyrics(navidromeSong),
+                    retryWithoutAlbum: true,
                 });
 
                 if (!bestMatch) {
-                    setStatusMsg({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
+                    sayBestLyricResult({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
                     return false;
                 }
                 if ('isPureMusic' in bestMatch) {
-                    setStatusMsg({ type: 'info', text: t('status.bestLyricsPureMusic') || '' });
+                    sayBestLyricResult({ type: 'info', text: t('status.bestLyricsPureMusic') || '' });
                     return false;
                 }
 
@@ -1615,7 +1611,7 @@ export function useLibraryPlaybackController({
                 setLyrics(bestMatch.lyrics);
                 setCurrentLineIndex(-1);
                 await persistLastPlaybackCache(updatedSong, playQueue);
-                setStatusMsg({ type: 'success', text: t('status.bestLyricsMatched') || '' });
+                sayBestLyricResult({ type: 'success', text: t('status.bestLyricsMatched') || '' });
                 return true;
             }
 
@@ -1631,16 +1627,17 @@ export function useLibraryPlaybackController({
                 keepOwnWordTiming: settingsLyricSettings.keepProviderWordTiming,
                 alternateArtist: () => omni.getAlternateArtistName(currentSong),
                 searchAlias: () => omni.getLyricSearchAlias(currentSong),
+                songHasLyrics: hasOwnLyricAnswer(ownLyricsResult.lyrics, ownLyricsResult.isPureMusic),
                 providerCandidate: ownLyricSource
                     ? { providerId: ownLyricSource.id, song: currentSong, lyricsResult: ownLyricsResult }
                     : undefined,
             });
 
             if (!bestMatch) {
-                setStatusMsg({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
+                sayBestLyricResult({ type: 'info', text: t('status.bestLyricsNotFound') || '' });
                 return false;
             }
-            if ('isPureMusic' in bestMatch) {                    setStatusMsg({ type: 'info', text: t('status.bestLyricsPureMusic') });
+            if ('isPureMusic' in bestMatch) {                    sayBestLyricResult({ type: 'info', text: t('status.bestLyricsPureMusic') });
                 return false;
             }
 
@@ -1664,11 +1661,11 @@ export function useLibraryPlaybackController({
             setLyrics(bestMatch.lyrics);
             setCurrentLineIndex(-1);
             await persistLastPlaybackCache(updatedSong, playQueue);
-            setStatusMsg({ type: 'success', text: t('status.bestLyricsMatched') || '' });
+            sayBestLyricResult({ type: 'success', text: t('status.bestLyricsMatched') || '' });
             return true;
         } catch (error) {
             console.error('[CommandPalette] Failed to auto-match best lyric:', error);
-            setStatusMsg({ type: 'error', text: t('status.bestLyricsMatchFailed') || '' });
+            sayBestLyricResult({ type: 'error', text: t('status.bestLyricsMatchFailed') || '' });
             return false;
         }
     }, [
@@ -1689,20 +1686,19 @@ export function useLibraryPlaybackController({
         if (!currentSong) return;
 
         if (isStagePlaybackSong(currentSong)) {
-            setStatusMsg({ type: 'info', text: t('status.stageLikeUnavailable') || '' });
+            setStatusMsg({ type: 'info', text: t('status.stageLikeUnavailable') || '', channel: 'like' });
             return;
         }
 
         const localSong = resolveLocalSongRecord(currentSong);
         if (isLocalPlaybackSong(currentSong) && localSong) {
-            const nextLiked = !isLocalSongLiked(currentSong);
+            // 进还是出由服务在事务里定：这里的那份歌单要等重读，连按两下时按它算会两下都算成「放进」。
             try {
-                await setLocalSongFavorite(localSong, nextLiked);
-                await loadLocalPlaylists();
-                setStatusMsg({ type: 'success', text: nextLiked ? t('status.liked') : (t('status.unliked') || '') });
+                const nextLiked = await toggleLocalSongFavorite(localSong);
+                setStatusMsg({ type: 'success', text: nextLiked ? t('status.liked') : (t('status.unliked') || ''), channel: 'like' });
             } catch (error) {
                 console.error('Failed to update local favorite playlist', error);
-                setStatusMsg({ type: 'error', text: t('status.likeFailed') });
+                setStatusMsg({ type: 'error', text: t('status.likeFailed'), channel: 'like' });
             }
             return;
         }
@@ -1713,7 +1709,7 @@ export function useLibraryPlaybackController({
 
             const config = getNavidromeConfig();
             if (!config) {
-                setStatusMsg({ type: 'error', text: t('navidrome.notConfigured') || '' });
+                setStatusMsg({ type: 'error', text: t('navidrome.notConfigured') || '', channel: 'like' });
                 return;
             }
 
@@ -1740,6 +1736,7 @@ export function useLibraryPlaybackController({
             setStatusMsg({
                 type: 'success',
                 text: press.wanted ? t('status.liked') : (t('status.unliked') || ''),
+                channel: 'like',
             });
             if (!press.joined) {
                 void press.settled.then(outcome => {
@@ -1751,7 +1748,7 @@ export function useLibraryPlaybackController({
                     const held = outcome.confirmed ?? starredBefore;
                     showStarred(held);
                     console.warn(`[Like] navidrome:${songId} put back: it shows ${held ? 'liked' : 'not liked'} again, which is what Navidrome holds`);
-                    setStatusMsg({ type: 'error', text: t('status.likeFailed') || '' });
+                    setStatusMsg({ type: 'error', text: t('status.likeFailed') || '', channel: 'like' });
                 });
             }
             return;
@@ -1759,7 +1756,18 @@ export function useLibraryPlaybackController({
 
         const sourceRef = getPlaybackSourceRef(currentSong);
         if (sourceRef.kind !== 'online') {
-            setStatusMsg({ type: 'error', text: t('status.likeFailed') });
+            setStatusMsg({ type: 'error', text: t('status.likeFailed'), channel: 'like' });
+            return;
+        }
+        // 这个音源没有账号收藏能力：红心记在 Folia 的「我喜欢的音乐」里（规格 §7）。
+        if (likesGoToFolia(currentSong)) {
+            try {
+                const nextLiked = await toggleFoliaSongFavorite(currentSong);
+                setStatusMsg({ type: 'success', text: nextLiked ? t('status.liked') : (t('status.unliked') || ''), channel: 'like' });
+            } catch (error) {
+                console.error('[Like] Failed to update the Folia favorite playlist', error);
+                setStatusMsg({ type: 'error', text: t('status.likeFailed'), channel: 'like' });
+            }
             return;
         }
         if (!omni.canLikeSong(currentSong)) {
@@ -1767,6 +1775,7 @@ export function useLibraryPlaybackController({
                 type: 'info',
                 text: t('status.providerLikeUnavailable')
                     .replace('{{provider}}', omni.getProviderLabel(sourceRef.providerId)),
+                channel: 'like',
             });
             return;
         }
@@ -1776,22 +1785,21 @@ export function useLibraryPlaybackController({
             // run may have been begun elsewhere, by the liked list's own removal), and the first
             // to hear of a failure says it: one failure, one message.
             const press = omni.pressSongLike(currentSong);
-            setStatusMsg({ type: 'success', text: press.wanted ? t('status.liked') : t('status.unliked') || 'Removed from Liked' });
+            setStatusMsg({ type: 'success', text: press.wanted ? t('status.liked') : t('status.unliked') || 'Removed from Liked', channel: 'like' });
             void press.settled.then(outcome => {
                 if (outcome.ok || failedLikeRunsSaid.has(press.settled)) return;
                 failedLikeRunsSaid.add(press.settled);
                 console.error('Like failed', outcome.error);
-                setStatusMsg({ type: 'error', text: t('status.likeFailed') });
+                setStatusMsg({ type: 'error', text: onlineMutationFailureText(outcome.error, t('status.likeFailed'), t), channel: 'like' });
             });
         } catch (error) {
             console.error('Like failed', error);
-            setStatusMsg({ type: 'error', text: t('status.likeFailed') });
+            setStatusMsg({ type: 'error', text: onlineMutationFailureText(error, t('status.likeFailed'), t), channel: 'like' });
         }
     }, [
         currentSong,
-        isLocalSongLiked,
+        resolveLocalSongRecord,
         starredNavidromeSongIds,
-        loadLocalPlaylists,
         setStarredNavidromeSongIds,
         setStatusMsg,
         t,
@@ -1804,16 +1812,15 @@ export function useLibraryPlaybackController({
         localSongs,
         localPlaylists,
         isLyricMatchOpen,
+        canOpenLyricMatch,
         openLyricMatch,
         closeLyricMatch,
         loadLocalSongs,
-        loadLocalPlaylists,
+        loadFoliaPlaylists,
         onRefreshLocalSongs,
-        getFavoriteLocalPlaylist,
-        isLocalSongLiked,
-        saveCurrentQueueAsLocalPlaylist,
-        addPickedSongsToLocalPlaylist,
-        createLocalPlaylistWithSongs,
+        favoritePlaylist,
+        isFoliaSongLiked,
+        saveCurrentQueueAsPlaylist,
         addPickedSongsToOnlinePlaylist,
         createOnlinePlaylistWithSongs,
         addPickedSongsToNavidromePlaylist,
@@ -1823,7 +1830,6 @@ export function useLibraryPlaybackController({
         handleLocalQueueAdd,
         onPlayLocalSong,
         onPlayNavidromeSong,
-        onMatchNavidromeSong,
         handleUpdateLocalLyrics,
         handleChangeLyricsSource,
         handleImportOnlineLyrics,
@@ -1834,7 +1840,6 @@ export function useLibraryPlaybackController({
         handleNaviLyricMatchComplete,
         handleOnlineLyricMatchComplete,
         handleClearOnlineLyricsState,
-        handleHomeMatchSong,
         handleAutoMatchBestLyricForCurrentSong,
         handleLike,
     });

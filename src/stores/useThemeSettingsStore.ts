@@ -15,6 +15,7 @@ import i18n from '../i18n/config';
 
 import { getStoredBoolean, setStoredBoolean } from './storagePrimitives';
 import { setStatusMessage } from './useStatusMessageStore';
+import { isPerfCheckSurface } from '../utils/appSurface';
 
 export const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'follow_system_theme';
 
@@ -77,6 +78,7 @@ export const useThemeSettingsStore = create<ThemeSettingsState>((set, get) => ({
         setStatusMessage({
             type: 'info',
             text: i18n.t('notifications.' + (enable ? 'coverColorAdded' : 'coverColorDefault')),
+            channel: 'setting:use_cover_color_bg',
         });
     },
     handleToggleStaticMode: (enable) => {
@@ -85,6 +87,7 @@ export const useThemeSettingsStore = create<ThemeSettingsState>((set, get) => ({
         setStatusMessage({
             type: 'info',
             text: i18n.t('notifications.' + (enable ? 'staticModeOn' : 'staticModeOff')),
+            channel: 'setting:static_mode',
         });
     },
     handleToggleDisableHomeDynamicBackground: (disable) => {
@@ -93,6 +96,7 @@ export const useThemeSettingsStore = create<ThemeSettingsState>((set, get) => ({
         setStatusMessage({
             type: 'info',
             text: i18n.t('notifications.' + (disable ? 'homeBgDisabled' : 'homeBgEnabled')),
+            channel: 'setting:disable_home_dynamic_background',
         });
     },
     // System updates are kept separate from the manual setter so a user click can disable auto-follow.
@@ -155,7 +159,8 @@ export const selectThemeSettingsSnapshot = (state: ThemeSettingsState) => ({
 
 // Seed Electron's native theme from the stored preference at startup. Lives here rather than in
 // useSettingsUiStore because it reads nothing but this domain.
-if (typeof window !== 'undefined' && window.electron?.setNativeTheme) {
+// Not from the performance check's window, which may not set it (the main window has, already).
+if (typeof window !== 'undefined' && !isPerfCheckSurface && window.electron?.setNativeTheme) {
     const initialTheme = useThemeSettingsStore.getState();
     void window.electron.setNativeTheme(
         initialTheme.followSystemTheme ? 'system' : (initialTheme.isDaylight ? 'light' : 'dark'),

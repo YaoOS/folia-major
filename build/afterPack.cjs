@@ -110,18 +110,22 @@ exports.default = async (context) => {
     await verifyBundledMnn(context);
   }
   await pruneLibrespotBinaries(context);
-  if (context.electronPlatformName === 'win32') {
-    // FOLIA_SKIP_WINDOWS_COMPANION=1 的机器上本来就没有这个宿主（见 beforePack.cjs），不校验。
-    if (process.env.FOLIA_SKIP_WINDOWS_COMPANION === "1") {
-      console.warn("[afterPack] FOLIA_SKIP_WINDOWS_COMPANION=1: 跳过 Apple Music WebView2 宿主校验");
-    } else {
-      const { verifyWindowsCompanion } = require('../electron/appleMusic/windows/prepareBundle.cjs');
+  if (process.env.FOLIA_SKIP_WINDOWS_COMPANION === '1') {
+    console.warn('[afterPack] FOLIA_SKIP_WINDOWS_COMPANION=1: skip Apple Music WebView2 verify');
+  } else {
+    // The Apple Music companion is in the package only when it carries that source (build/bundledSources.mjs).
+    const { bundlesSource } = await import('./bundledSources.mjs');
+    const withAppleMusic = bundlesSource('appleMusic');
+    if (context.electronPlatformName === 'win32' && withAppleMusic) {
+      const { verifyWindowsCompanion } = require('../sources/appleMusic/native/windows/prepareBundle.cjs');
       await verifyWindowsCompanion(context.packager.getResourcesDir(context.appOutDir));
-    }
+  }
   }
   if (context.electronPlatformName === 'darwin') {
-    const { verifyMacCompanion } = require('../electron/appleMusic/macos/prepareBundle.cjs');
-    await verifyMacCompanion(context.packager.getResourcesDir(context.appOutDir));
+    if (withAppleMusic) {
+      const { verifyMacCompanion } = require('../sources/appleMusic/native/macos/prepareBundle.cjs');
+      await verifyMacCompanion(context.packager.getResourcesDir(context.appOutDir));
+    }
     const { verifyBundledKoffi } = await import('../packaging/macos/prepare-koffi.mjs');
     await verifyBundledKoffi({
       resourcesDir: context.packager.getResourcesDir(context.appOutDir),

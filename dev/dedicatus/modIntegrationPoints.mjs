@@ -14,12 +14,22 @@ export const MOD_INTEGRATION_POINTS = [
     'src/components/app/home/foliumHomePageDismissal.ts', // README 没写（待补）
     'src/components/app/home/useFoliumHomeNavigation.ts',
     'src/components/app/playback/bridges/useElectronPlaybackBridge.ts',
+    'src/components/command-palette/commands/modsCommands.ts',
     'src/components/command-palette/commands/playbackCommands.ts',
     'src/components/command-palette/globalShortcuts/useGlobalShortcuts.ts',
-    'src/components/command-palette/surfaces/modsSurface.ts',
+    'src/components/command-palette/sourceSwitchCommandsInstaller.ts',
+    'src/components/external-sources/ExternalSourcesPrompt.tsx',
+    'src/components/external-sources/externalSourceInstall.ts',
+    'src/components/external-sources/externalSourcesNotice.ts',
+    'src/components/external-sources/useRecommendedModName.ts',
+    'src/components/modal/playback-entry-view/sourcesOnboarding.ts',
+    'src/components/modal/SettingsModal.tsx',
     'src/components/modal/settings/pages/GlobalShortcutsGroup.tsx',
     'src/components/modal/settings/pages/ModsPage.tsx',
+    'src/components/modal/settings/pages/sources/useSourcesSettings.ts',
     'src/components/modal/settings/pages/storage/visualConfigTransfer.ts',
+    'src/components/qishui-retired/QishuiRetiredPrompt.tsx',
+    'src/components/qishui-retired/qishuiRetiredNotice.ts',
     'src/components/remote/RemoteActionButtons.tsx', // README 没写（待补）
     'src/components/scenes/settings/SceneRow.tsx',
     'src/components/scenes/settings/SceneSettingsPanel.tsx',
@@ -33,5 +43,9 @@ export const MOD_INTEGRATION_POINTS = [
     'src/dev/mockSong.ts', // README 没写（待补）
     'src/dev/mockLibrary.ts', // README 没写（待补）：与 mockSong 同一种开发用接入（播放服务 + 歌曲 DTO）
     'src/hooks/useRemoteControlActions.ts', // README 没写（待补）
+    'src/services/lyricFallback/toProviderResult.ts',
+    'src/services/neteaseUnblockClient.ts',
+    'src/services/onlineMusic/web/foliumWebSource.ts',
     'src/services/remoteControlActions.ts',
+    'src/services/settingsTransfer/settingsBundle.ts',
 ];

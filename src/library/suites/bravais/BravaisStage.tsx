@@ -153,11 +153,15 @@ const BravaisStage: React.FC<LibrarySuiteStageProps> = ({
     const badgeCurrentOnly = useLatticeSettingsStore(state => state.latticeBadgeCurrentOnly);
     const stackEdges = useLibraryWallLookStore(state => state.collectionStackEdges);
     const seamDirection = useLibraryWallLookStore(state => state.seamDirection);
+    const collectionTilt = useLibraryWallLookStore(state => state.collectionTilt);
+    const homeWideSeam = useLibraryWallLookStore(state => state.homeWideSeam);
     const portrait = useMediaQuery(LIBRARY_WALL_PORTRAIT_QUERY);
     const seamHorizontal = resolveLibraryWallSeamHorizontal(seamDirection, portrait);
     // 换层编排里按层算开口时读最新的（不进回调的依赖）。
     const seamHorizontalRef = useRef(seamHorizontal);
     seamHorizontalRef.current = seamHorizontal;
+    const homeWideSeamRef = useRef(homeWideSeam);
+    homeWideSeamRef.current = homeWideSeam;
 
     // 当前层：首页时是首页层，集合层打开时是顶层；顶层还没到（lazy、交接、回退给 grid）时沿用上一次画的层。
     const home = useBravaisStageStore(state => state.home);
@@ -194,13 +198,16 @@ const BravaisStage: React.FC<LibrarySuiteStageProps> = ({
             // 海报（歌手页、歌手的「全部歌曲」、专辑页）只画在无限拼贴上：过滤生效（有限拼贴）时 rank 围着锚点两边排，海报会挡住一半。
             poster: (target.surface === 'artist' || Boolean(target.seam.artistSongs) || Boolean(target.seam.album)) && target.mode !== 'finite',
             horizontal: seamHorizontalRef.current,
+            homeWide: homeWideSeamRef.current,
         };
     }, [frameRef]);
     const resolvedSeamTarget = layer
         ? resolveSeamTarget({
             ...seamInputFor(layer, { level: seamLevel, panelFor, filterOpen: isFilterOpen && owned, searchOpen: isSearchOpen }),
-            viewportWidth: view?.width ?? 0,
+            // 与 seamInputFor 同一个退路：视口还没量到时按窗口宽，免得首帧先画窄缝、量到后再翻成宽版。
+            viewportWidth: view?.width ?? window.innerWidth,
             horizontal: seamHorizontal,
+            homeWide: homeWideSeam,
         })
         : { width: 0, variant: 'none' as const };
     const seamAxis = resolveSeamAxis(resolvedSeamTarget.variant, seamHorizontal);
@@ -223,6 +230,8 @@ const BravaisStage: React.FC<LibrarySuiteStageProps> = ({
     // 这一层的缝落定时整层倾斜多少度（与下面交给 useBravaisTilt 的同一张表、同一套条件；排开口时据此离视口边多留一段）。
     const reducedMotionRef = useRef(reducedMotion);
     reducedMotionRef.current = reducedMotion;
+    const collectionTiltRef = useRef(collectionTilt);
+    collectionTiltRef.current = collectionTilt;
     const tiltFor = useCallback((target: BravaisLayer) => {
         const resolved = resolveSeamTarget(seamInputFor(target));
         const axis = resolveSeamAxis(resolved.variant, seamHorizontalRef.current);
@@ -233,6 +242,7 @@ const BravaisStage: React.FC<LibrarySuiteStageProps> = ({
             renderedAxis: axis,
             finite: target.mode === 'finite',
             reducedMotion: reducedMotionRef.current,
+            collectionTilt: collectionTiltRef.current,
         });
     }, [seamInputFor]);
 
@@ -275,6 +285,7 @@ const BravaisStage: React.FC<LibrarySuiteStageProps> = ({
             renderedAxis: seam.rendered.axis,
             finite: layer?.mode === 'finite',
             reducedMotion,
+            collectionTilt,
         }),
         seamFollowsTilt: renderedTiltPage !== null && renderedTiltPage !== 'poster',
         // 翻牌交接：缝一合上就量磁贴的位置，回正要赶上（useBravaisWallHandoff）。

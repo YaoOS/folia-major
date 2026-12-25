@@ -23,13 +23,14 @@ import type { OnlineLyricsState } from '../types';
 import type { AudioQualityPreference } from '../types/onlineMusic';
 import type { ThemeSourceModel } from '../hooks/themeControllerState';
 import { getPlaybackSourceRef } from '../utils/appPlaybackGuards';
-import { canSaveQueueAsLocalPlaylist } from '../utils/queueReorder';
+import { canSaveQueueAsPlaylist } from '../utils/queueReorder';
 import { canDislikeCurrentSong, resolveLikeAvailability } from '../utils/playerLikeAvailability';
 import { usePlayerPanelTabShortcut } from '../hooks/usePlayerPanelTabShortcut';
 import { FOLIUM_PANEL_TAB_PREFIX, FoliumPanelTabBody, useFoliumPanelTabs } from '../mods/folium/registries/playerPanelTabs';
 import { countRender } from '../dev/renderCount';
 import { useAppViewStore } from '../stores/useAppViewStore';
 import { openScratchpadQueueCanvas } from '../stores/useScratchpadStore';
+import { getEditableLocalSongId, openLocalSongEditor } from './app/local-song-edit/localSongEdit';
 
 // src/components/UnifiedPanel.tsx
 // The playing page's panel: which tabs there are for the playing song, and what each one is given.
@@ -248,6 +249,7 @@ const UnifiedPanel: React.FC<UnifiedPanelProps> = ({
         ? t(likeAvailability.reason.key, likeAvailability.reason.params)
         : undefined;
     const likeDisabled = likeAvailability.disabled;
+    const editableLocalSongId = getEditableLocalSongId(currentSong);
 
     const foliumTabs = useFoliumPanelTabs();
     const tabs: { id: PanelTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
@@ -284,8 +286,6 @@ const UnifiedPanel: React.FC<UnifiedPanelProps> = ({
         onTabChange,
     });
 
-    // Theme Helper
-    // const isDaylight = theme.name === 'Daylight Default'; // Deprecated
     const isCover = currentTab === 'cover';
     const like: SongLike = { isLiked, onLike, disabled: likeDisabled, disabledReason: likeDisabledReason };
     const handleNavigateHome = () => {
@@ -346,6 +346,7 @@ const UnifiedPanel: React.FC<UnifiedPanelProps> = ({
                             onToggle();
                         }}
                         onCopySongInfoSuccess={onCopySongInfoSuccess}
+                        onEditLocalSongInfo={editableLocalSongId ? () => openLocalSongEditor(editableLocalSongId) : undefined}
                     />
                     <SongActions
                         like={like}
@@ -407,6 +408,7 @@ const UnifiedPanel: React.FC<UnifiedPanelProps> = ({
                         playerState={playerState}
                         modeLabel={fmModeLabel}
                         onOpenModePicker={onOpenFmModePicker}
+                        onOpenLattice={queue.onOpenLattice}
                         onTogglePlay={onTogglePlay}
                         onNextTrack={onNextTrack}
                         onPrevTrack={onPrevTrack}
@@ -440,8 +442,7 @@ const UnifiedPanel: React.FC<UnifiedPanelProps> = ({
                             openScratchpadQueueCanvas();
                             onToggle();
                         }}
-                        // TODO: Define cross-source playlist export before enabling playlist creation for mixed queues.
-                        canSaveLocalPlaylist={canSaveQueueAsLocalPlaylist(currentSong, playQueue)}
+                        canSavePlaylist={canSaveQueueAsPlaylist(currentSong, playQueue)}
                         onSaveCurrentQueueAsPlaylist={onSaveCurrentQueueAsPlaylist}
                         isDaylight={isDaylight}
                     />

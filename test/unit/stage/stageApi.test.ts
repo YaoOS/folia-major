@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createStageApi } from '../../../electron/stageApi.cjs';
+import { buildSyltMp3, WORD_SYNCED_SYLT } from '../helpers/syltMp3';
 
 // HTTP-level Stage API tests exercise the simplified desktop-local contract
 // without depending on the real Electron window or Netease backend.
@@ -118,7 +119,6 @@ const withStageApi = async (options: {
         stageApiTokenSettingKey: settings.token,
         stageApiPortSettingKey: settings.port,
         defaultStageApiPort: port,
-        getNeteasePort: () => 39999,
         searchStageSongs: options.searchStageSongs,
         connectionFilePath: options.connectionFilePath?.(tempRoot) ?? null,
     });
@@ -354,6 +354,29 @@ describe('stageApi http contract', () => {
         expect(clearPayload.mediaSession).toBeNull();
     });
 
+    it('joins the word-timed SYLT lyrics of an uploaded MP3 to lines', async () => {
+        const context = await withStageApi();
+        activeCleanups.push(context.cleanup);
+
+        const form = new FormData();
+        form.append('title', 'Word synced');
+        form.append('audioFile', new Blob([buildSyltMp3(WORD_SYNCED_SYLT)], { type: 'audio/mpeg' }), 'word-synced.mp3');
+        const response = await fetch(`${context.baseUrl}/stage/session`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${context.token}`,
+            },
+            body: form,
+        });
+
+        const payload = await response.json();
+        expect(response.status, JSON.stringify(payload)).toBe(200);
+        expect(payload.mediaSession).toMatchObject({
+            lyricsText: '[00:01.000]Hello there\n[00:03.000]How are you',
+            lyricsFormat: 'lrc',
+        });
+    });
+
     it('returns normalized local search results', async () => {
         const context = await withStageApi({
             searchStageSongs: async () => [{
@@ -517,6 +540,48 @@ describe('stageApi http contract', () => {
             appendToQueue: true,
         });
         expect(receivedRequests[0]).toMatchObject({ songId: 7, appendToQueue: true });
+    });
+
+    // Folium 2.0 方案 §7：不带 provider 的搜索也问渲染进程的 omni（默认平台），不再直连主进程里网易云的本机端口；回答的形状不变。
+    it('asks the renderer\'s omni for the default provider when a search names no provider, answering in the same shape', async () => {
+        const receivedSearchRequests: any[] = [];
+        const context = await withStageApi({
+            onSearchRequest: (payload, stageApi) => {
+                receivedSearchRequests.push(payload);
+                stageApi.completeStagePlayerSearchRequest({
+                    requestId: payload.requestId,
+                    ok: true,
+                    songs: [{ songId: 186016, title: '晴天', artists: ['周杰伦'], album: '叶惠美', durationMs: 269000, coverUrl: 'https://p1.example/cover.jpg' }],
+                });
+            },
+        });
+        activeCleanups.push(context.cleanup);
+
+        const response = await fetch(`${context.baseUrl}/stage/player/search`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${context.token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ query: '晴天', limit: 5 }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(receivedSearchRequests[0]).toMatchObject({ providerId: 'netease', query: '晴天', limit: 5 });
+        expect(await response.json()).toMatchObject({
+            query: '晴天',
+            provider: 'netease',
+            songs: [{
+                songId: 186016,
+                title: '晴天',
+                artists: ['周杰伦'],
+                album: '叶惠美',
+                durationMs: 269000,
+                coverUrl: 'https://p1.example/cover.jpg',
+                provider: 'netease',
+                songRef: 'netease:186016',
+            }],
+        });
     });
 
     it('searches an omni provider through the renderer and tags each song with its reference', async () => {

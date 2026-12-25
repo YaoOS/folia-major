@@ -1,5 +1,5 @@
 import type { Variants } from 'framer-motion';
-import { colorWithAlpha } from './colorMix';
+import { colorWithAlpha } from '../../utils/colorMix';
 import { isGlowBlurQuantized } from '../../utils/glowBlurQuantize';
 
 // src/components/visualizer/wordGlow.ts
@@ -60,6 +60,15 @@ const dropShadowAt = (color: string, inner: number, outer: number) => (
 /** text-shadow halo radii per reveal mode: [inner, outer]. */
 const glowRadii = (wordRevealMode?: string | null): [number, number] => (
     wordRevealMode === 'instant' ? [14, 24] : wordRevealMode === 'fast' ? [18, 32] : [20, 40]
+);
+
+/**
+ * The halo of a glyph being hand-written (glowWordHandwriting.tsx): the glyph sits under a stroke mask, which
+ * would cut a text-shadow off hard, so a wrapper carries the halo as drop-shadow over the masked, coloured glyph.
+ * null while the switch below is on - the glow span's own filter already is a drop-shadow and follows the ink.
+ */
+export const wordGlowWritingFilter = (activeColor: string, wordRevealMode?: string | null): string | null => (
+    isGlowBlurQuantized() ? null : dropShadowAt(activeColor, ...glowRadii(wordRevealMode))
 );
 
 /**

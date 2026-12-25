@@ -1,4 +1,16 @@
 // Calculates the native unlock hotspot and coordinates renderer requests with cursor polling.
+
+// Must match CLICK_THROUGH_UNLOCK_HOTSPOT in src/utils/clickThroughUnlockHotspot.ts (the renderer
+// runs the same hit test on mousemove). The width covers the unlock button both at right-[180px]
+// and at right-[224px] (titlebar showing the fullscreen button), plus the keep-on-top and media
+// buttons that come up to its left while click-through is on.
+const MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT = {
+  width: 206,
+  height: 40,
+  rightInset: 176,
+  topInset: 4,
+};
+
 function isCursorInsideUnlockHotspot({ bounds, cursor, hotspot, viewportWidth, viewportOrigin, scale = 1, side = 'right' }) {
   const width = viewportWidth == null ? bounds.width : Math.min(bounds.width, viewportWidth * scale);
   const origin = Number.isFinite(viewportOrigin) && viewportOrigin >= bounds.x && viewportOrigin + width <= bounds.x + bounds.width + 2
@@ -18,9 +30,12 @@ function isCursorInsideUnlockHotspot({ bounds, cursor, hotspot, viewportWidth, v
 const NATIVE_TRAFFIC_LIGHTS_DROPPED_BUTTONS_WIDTH = 132;
 const NATIVE_TRAFFIC_LIGHTS_RESERVED_WIDTH = 76;
 
-function resolveUnlockHotspot(hotspot, { nativeTrafficLights = false, side = 'right' } = {}) {
+// The hotspot is in CSS pixels, but the traffic lights' room is in window pixels: they are native and
+// do not follow the page zoom (界面缩放), so at `scale` it is RESERVED / scale CSS pixels.
+function resolveUnlockHotspot(hotspot, { nativeTrafficLights = false, side = 'right', scale = 1 } = {}) {
   if (!nativeTrafficLights) return hotspot;
-  const shift = NATIVE_TRAFFIC_LIGHTS_DROPPED_BUTTONS_WIDTH - (side === 'left' ? NATIVE_TRAFFIC_LIGHTS_RESERVED_WIDTH : 0);
+  const reserved = NATIVE_TRAFFIC_LIGHTS_RESERVED_WIDTH / (scale > 0 ? scale : 1);
+  const shift = NATIVE_TRAFFIC_LIGHTS_DROPPED_BUTTONS_WIDTH - (side === 'left' ? reserved : 0);
   return { ...hotspot, rightInset: hotspot.rightInset - shift };
 }
 
@@ -46,4 +61,4 @@ function createUnlockHoverRequests({ platform, pollCursor, setHover }) {
   };
 }
 
-module.exports = { isCursorInsideUnlockHotspot, createUnlockHoverRequests, resolveUnlockHotspot };
+module.exports = { MAIN_WINDOW_CLICK_THROUGH_UNLOCK_HOTSPOT, isCursorInsideUnlockHotspot, createUnlockHoverRequests, resolveUnlockHotspot };
